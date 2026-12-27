@@ -1,284 +1,138 @@
-<div dir="rtl">
-
-[فارسی](README.fa.md) | [English](README.md) | [تغییرات نسخه](CHANGELOG.md) | [مستندات API](API.md)
-
 <p align="center">
-  <picture>
-    <img alt="Over-Panel" src="./media/logo.png" width="220">
-  </picture>
+  <img src="docs/images/banner-fa.webp" alt="Over-Panel: سرور، مشتری، نماینده و ربات فروش تلگرام، همه توی یک پنل" width="100%">
 </p>
 
-<div align="center">
+<p align="center">
+  <a href="https://github.com/ibooplay/Over-Panel/releases/latest"><img src="https://img.shields.io/github/v/release/ibooplay/Over-Panel?style=flat-square&label=release&labelColor=1b1d22&color=d6a63a" alt="آخرین نسخه"></a>
+  <a href="https://github.com/ibooplay/Over-Panel/releases"><img src="https://img.shields.io/github/downloads/ibooplay/Over-Panel/total?style=flat-square&label=downloads&labelColor=1b1d22&color=d6a63a" alt="دانلودها"></a>
+  <a href="https://github.com/ibooplay/Over-Panel/stargazers"><img src="https://img.shields.io/github/stars/ibooplay/Over-Panel?style=flat-square&label=stars&labelColor=1b1d22&color=d6a63a" alt="ستاره‌ها"></a>
+  <a href="https://t.me/OveralTeam"><img src="https://img.shields.io/badge/telegram-OveralTeam-d6a63a?style=flat-square&labelColor=1b1d22&logo=telegram&logoColor=white" alt="کانال تلگرام"></a>
+</p>
 
-# Over-Panel
+<p align="center">
+  <a href="README.md">English</a> &nbsp;|&nbsp;
+  <b>فارسی</b> &nbsp;|&nbsp;
+  <a href="docs/guide.fa.md">راهنما</a> &nbsp;|&nbsp;
+  <a href="docs/API.md">API</a> &nbsp;|&nbsp;
+  <a href="CHANGELOG.md">تغییرات</a>
+</p>
 
-**یک پنل وب پیشرفته و سریع • ساخته شده بر روی هسته Xray-Core**  
-**مجهز به تانل گیمینگ Over-Tun v6.0، سیستم Smart Direct، پورتال نمایندگی و شخصی‌سازی زنده ساب**
+<div dir="rtl">
 
-[![Release](https://img.shields.io/github/v/release/ibooplay/Over-Panel.svg?style=flat-square&color=e2be5b)](https://github.com/ibooplay/Over-Panel/releases)
-[![Downloads](https://img.shields.io/github/downloads/ibooplay/Over-Panel/total.svg?style=flat-square&color=38bdf8)](https://github.com/ibooplay/Over-Panel/releases)
-[![Stars](https://img.shields.io/github/stars/ibooplay/Over-Panel.svg?style=flat-square&color=34d399)](https://github.com/ibooplay/Over-Panel/stargazers)
-[![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-a78bfa.svg?style=flat-square)](LICENSE)
-[![Telegram](https://img.shields.io/badge/Telegram-@it4ebii-26A5E4.svg?style=flat-square&logo=telegram&logoColor=white)](https://t.me/it4ebii)
+## نصب
+
+این دستور را با کاربر `root` روی یک سرور خام اوبونتو ۲۰.۰۴ به بالا یا دبیان ۱۱ به بالا (amd64) اجرا کنید:
 
 </div>
-
-> **سلب مسئولیت:** این پروژه صرفاً جهت مدیریت شبکه، یادگیری و ارتباطات شخصی توسعه داده شده است. لطفاً از آن برای مقاصد غیرقانونی استفاده نکنید. مسئولیت نحوه استفاده بر عهده کاربر است.
-
-**اگر این پروژه برای شما مفید بود، با دادن یک ستاره از توسعه آن حمایت کنید** :star2:
-
-**USDT (TRC20):** `TFWsZ269NENVV4BHMEaM9gJ8jGgee92voz`
-
----
-
-## نصب و ارتقا سریع
-
-دستور زیر را با دسترسی `root` روی سرور اجرا کنید:
-
-<div dir="ltr">
 
 ```sh
 bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/install.sh)
 ```
 
+<div dir="rtl">
+
+آدرس، نام کاربری و رمز پنل در پایان نصب نشان داده می‌شود. برای آپدیت، بدون از دست رفتن کاربرها و تنظیمات:
+
 </div>
-
-برای آپدیت نسخه فعلی (با حفظ کامل دیتابیس، کاربران و تنظیمات):
-
-<div dir="ltr">
 
 ```sh
 bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/update.sh)
 ```
 
-</div>
+<div dir="rtl">
 
----
+## نگاهی به پنل
 
-## گواهی SSL و چنددامنه
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/overview-fa.webp" alt="صفحه نمای کلی"><br><b>نمای کلی</b><br>مصرف، سرعت و اتصال‌های سرور، زنده.</td>
+    <td width="50%"><img src="docs/images/clients-fa.webp" alt="صفحه کلاینت‌ها"><br><b>کلاینت‌ها</b><br>چه کسی آنلاین است، حجم چه کسی رو به پایان است و شارژ از همان پنجره.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/inbounds-fa.webp" alt="صفحه ورودی‌ها"><br><b>ورودی‌ها</b><br>همه‌ی پورت‌ها و پروتکل‌ها، همراه آدرس تانلی که کاربر از آن وصل می‌شود.</td>
+    <td><img src="docs/images/warp-fa.webp" alt="صفحه وارپ"><br><b>وارپ</b><br>با یک کلید، کل ترافیک یا فقط سایت‌های انتخابی از کلودفلر رد می‌شود.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/resellers-fa.webp" alt="صفحه نمایندگان"><br><b>نمایندگان</b><br>هر نماینده سهمیه، اعتبار و پنل خصوصی خودش را دارد.</td>
+    <td><img src="docs/images/api-fa.webp" alt="صفحه اتصال ربات"><br><b>API نماینده</b><br>نماینده ربات فروش خودش را با یک آدرس و یک کلید وصل می‌کند.</td>
+  </tr>
+</table>
 
-<details>
-  <summary>برای جزئیات دریافت گواهی SSL و تنظیم دامنه کلیک کنید</summary>
+همین پنل روی گوشی، کنار مینی‌اپی که مشتری‌ها داخل تلگرام می‌بینند:
 
-### ۱. استودیوی Domains & SSL (داخل پنل)
+<img src="docs/images/phones-fa.webp" alt="پنل و مینی‌اپ تلگرام روی گوشی" width="100%">
 
-در **Over-Panel** می‌توانید برای هر بخش دامنه و گواهی SSL مجزا تنظیم کنید:
+شش تم که یکی روشن است، و یازده زبان با پشتیبانی کامل راست‌به‌چپ:
 
-- دامنه اختصاصی **پنل مدیریت**
-- دامنه مجزا برای **لینک‌های سابسکریپشن**
-- دامنه اختصاصی **پورتال نمایندگی (`/reseller`)**
-- دامنه **ربات فروش** و **درگاه پرداخت**
+<img src="docs/images/themes.webp" alt="نمای کلی در شش تم" width="100%">
 
-### ۲. دریافت خودکار SSL با ACME (حین نصب یا از ترمینال)
+## چه کارهایی می‌کند
 
-1. اطمینان حاصل کنید که رکورد `A` دامنه به آی‌پی سرور متصل است و پورت `80` آزاد می‌باشد.
-2. حین اجرای `install.sh` گزینه **Let's Encrypt** را انتخاب کنید یا دستور `over-panel` را در ترمینال اجرا نمایید.
-3. گواهی‌ها در مسیر `/root/cert/<your-domain>/` ذخیره و به‌صورت خودکار روی پنل ست می‌شوند.
+| | |
+| :-- | :-- |
+| **پروتکل‌ها** | VLESS (Reality، Vision، XHTTP، WebSocket، gRPC)، VMess، Trojan، Shadowsocks 2022، Hysteria2، TUIC v5، WireGuard، AmneziaWG، MTProto |
+| **کلاینت‌ها** | محدودیت حجم، روز و دستگاه، شروع از اولین اتصال، گروه‌بندی، کارهای گروهی، صفحه‌ی اشتراک با برند خودتان و QR |
+| **نمایندگان** | پنل و آدرس اختصاصی، سهمیه و اعتبار، ورود دومرحله‌ای، ظاهر دلخواه صفحه‌ی اشتراک، API برای ربات خودشان |
+| **ربات فروش** | فروش و تمدید در تلگرام با کارت به کارت، کیف پول یا درگاه، همراه مینی‌اپ، نماینده، تخفیف، تیکت و بک‌آپ. با سرورهای 3x-ui، مرزبان و پاسارگاد هم کار می‌کند |
+| **تانل** | Over-Tun برای گیم و مسیر ایران به خارج، فایل مستقیم WireGuard و AmneziaWG، آدرس جدا برای هر ورودی |
+| **دامنه و SSL** | دامنه‌ی جدا برای پنل، نمایندگی، اشتراک و ربات، با گواهی رایگان که خودش تمدید می‌شود |
+| **پایداری و امنیت** | ورودی خراب خاموش می‌شود و Xray روشن می‌ماند، محدودیت IP سازگار با تانل، آدرس خصوصی برای هر پنل |
 
-### ۳. دریافت دستی با Certbot
+## تازه‌های ۱.۶.۰
 
-<div dir="ltr">
+- **ظاهر تازه** برای همه‌ی صفحه‌ها، روی کامپیوتر و گوشی و در هر شش تم.
+- **API نمایندگان** تا بتوانند با ربات خودشان بفروشند.
+- **صفحه‌ی وارپ** با تعویض خودکار آدرس و کلید وارپ پلاس.
+- **ربات فروش** دکمه به دکمه تست شد. سرویس‌های وایرگارد، ریالیتی، شادوساکس و هیستریا درست وصل می‌شوند و وایرگاردهای فروخته‌شده‌ی قبلی خودکار تعمیر می‌شوند.
+- **Xray روشن می‌ماند** حتی اگر گواهی یا کلید یک ورودی خراب باشد.
+- **رفع مشکل امنیتی:** نام و لینک کاربرها دیگر بدون ورود به پنل دیده نمی‌شود. حتماً آپدیت کنید.
 
-```sh
-apt-get install certbot -y
-certbot certonly --standalone --agree-tos --register-unsafely-without-email -d yourdomain.com
-certbot renew --dry-run
-```
+فهرست کامل در [یادداشت نسخه](docs/releases/v1.6.0.md) است.
 
-</div>
+## اتصال ربات نماینده
 
-</details>
+1. نماینده در پنل خودش **تنظیمات پنل** و بعد **اتصال ربات (API)** را باز می‌کند و کلید می‌سازد.
+2. در ربات، یک سرور از نوع **سنایی (3x-ui)** با آدرس و نام کاربری همان صفحه اضافه می‌کند. رمز، همان کلید است.
+3. پلن‌ها را روی **پورت اشتراکی** می‌سازد و شماره‌ی اینباند را از فهرست همان صفحه برمی‌دارد.
 
----
+برنامه‌نویس‌ها می‌توانند مستقیم از [API](docs/API.md) استفاده کنند.
 
-## نصب و ارتقا دستی
+## دستورها
 
-<details>
-  <summary>برای جزئیات نصب دستی از طریق Release کلیک کنید</summary>
+| دستور | |
+| :-- | :-- |
+| `over-panel` | منوی پنل: راه‌اندازی مجدد، لاگ، گواهی، رمز تازه، آپدیت |
+| `over-tun` | منوی تانل |
+| `cat /etc/over-panel/install-result.env` | نام کاربری، رمز و آدرس اولیه |
 
-#### مراحل اجرا
+گواهی SSL، گذاشتن nginx جلوی پنل و نصب یک نسخه‌ی مشخص در [راهنما](docs/guide.fa.md) آمده است.
 
-1. دانلود آخرین نسخه بسته فشرده از گیت‌هاب:
+## حمایت از پروژه
 
-<div dir="ltr">
+یک ستاره کمک می‌کند بقیه هم پیدایش کنند. برای کمک به هزینه‌ها، هر مبلغی خواستید بفرستید و رسید را به [@it4ebii](https://t.me/it4ebii) بدهید:
 
-```sh
-ARCH=$(uname -m)
-case "${ARCH}" in
-  x86_64|amd64) OP_ARCH="amd64" ;;
-  aarch64|arm64) OP_ARCH="arm64" ;;
-  *) echo "Unsupported arch: ${ARCH}"; exit 1 ;;
-esac
-
-wget -O over-panel-linux-${OP_ARCH}.tar.gz \
-  https://github.com/ibooplay/Over-Panel/releases/latest/download/over-panel-linux-${OP_ARCH}.tar.gz
-```
-
-</div>
-
-2. استخراج فایل‌ها، اعطای دسترسی اجرا و راه‌اندازی سرویس `systemd`:
-
-<div dir="ltr">
-
-```sh
-systemctl stop over-panel 2>/dev/null || true
-rm -rf /tmp/op-manual && mkdir -p /tmp/op-manual /usr/local/over-panel /etc/over-panel
-tar -xzf over-panel-linux-${OP_ARCH}.tar.gz -C /tmp/op-manual
-cp -rf /tmp/op-manual/over-panel/* /usr/local/over-panel/
-chmod +x /usr/local/over-panel/over-panel /usr/local/over-panel/bin/xray-linux-* 2>/dev/null || true
-cp -f /usr/local/over-panel/over-panel.sh /usr/bin/over-panel && chmod +x /usr/bin/over-panel
-cp -f /usr/local/over-panel/over-tun.sh /usr/local/bin/over-tun && chmod +x /usr/local/bin/over-tun
-systemctl daemon-reload
-systemctl enable --now over-panel
-```
+| ارز | شبکه | آدرس |
+| :-- | :-- | :-- |
+| USDT | TRON (TRC20) | `TFWsZ269NENVV4BHMEaM9gJ8jGgee92voz` |
+| TRX | TRON (TRC20) | `TFVPGs4Qd3xJ3JysvrPMzPJqokPSefb2D9` |
+| TON | TON | `UQBOw57E94cp05dq5JHrdJAdYEG5I0FxSj6gMRlDGu6jaRwV` |
+| BNB | BNB Smart Chain (BEP20) | `0x3c1ec67272F12A538E714CaBb74e079A115E1f7f` |
 
 </div>
 
-</details>
+<p align="center">
+  <a href="https://www.star-history.com/#ibooplay/Over-Panel&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date&theme=dark">
+      <img src="https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date" alt="نمودار ستاره‌ها" width="640">
+    </picture>
+  </a>
+</p>
 
 ---
 
-## تنظیمات Nginx (پراکسی معکوس)
+<div dir="rtl">
 
-<details>
-  <summary>برای مشاهده کانفیگ Reverse Proxy و زیرمسیر ساب کلیک کنید</summary>
-
-#### پراکسی معکوس پنل
-
-<div dir="ltr">
-
-```nginx
-location / {
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header Range $http_range;
-    proxy_set_header If-Range $http_if_range;
-    proxy_redirect off;
-    proxy_pass http://127.0.0.1:2053;
-}
-```
-
-</div>
-
-#### زیرمسیر سابسکریپشن (`/sub`)
-
-- مطمئن شوید مسیر ساب در تنظیمات پنل با بلوک Nginx یکسان است.
-
-<div dir="ltr">
-
-```nginx
-location /sub {
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header Range $http_range;
-    proxy_set_header If-Range $http_if_range;
-    proxy_redirect off;
-    proxy_pass http://127.0.0.1:2053;
-}
-```
-
-</div>
-
-</details>
-
----
-
-## دستورات مدیریت و ترمینال
-
-<details>
-  <summary>برای مشاهده لیست دستورات CLI و سرویس‌ها کلیک کنید</summary>
-
-| دستور | توضیح |
-|---|---|
-| `over-panel` | باز کردن منوی تعاملی مدیریت پنل |
-| `over-tun` | باز کردن منوی CLI تانل گیمینگ Over-Tun v6.0 |
-| `systemctl status over-panel` | بررسی وضعیت اجرای سرویس اصلی پنل |
-| `systemctl status overpanel-direct-watch.timer` | بررسی وضعیت Watchdog ترمیم خودکار Smart Direct |
-| `cat /etc/over-panel/install-result.env` | نمایش نام کاربری، رمز عبور و آدرس اولیه پنل |
-
-</details>
-
----
-
-## سیستم‌عامل‌های پیشنهادی
-
-- Ubuntu 20.04 / 22.04 / 24.04 LTS
-- Debian 11 / 12
-
-## معماری‌های پشتیبانی‌شده
-
-<details>
-  <summary>برای جزئیات معماری‌های پردازنده کلیک کنید</summary>
-
-- **amd64 (`x86_64`)**: پشتیبانی کامل و آماده در Release رسمی برای تمام سرورهای VPS و اختصاصی لینوکس.
-- **arm64 (`aarch64`)**: پشتیبانی ساختار نصاب (در حال آماده‌سازی برای نسخه‌های آتی Release).
-
-</details>
-
-## زبان‌ها
-
-پنل از **۱۰ زبان** با سوییچ لحظه‌ای RTL/LTR و نوار تغییر زبان و تم مستقیم در صفحه لاگین پشتیبانی می‌کند:
-
-- فارسی
-- انگلیسی
-- عربی
-- ترکی
-- روسی
-- چینی
-- اسپانیایی
-- فرانسوی
-- آلمانی
-- اوکراینی
-
----
-
-## ویژگی‌ها
-
-- **پشتیبانی کامل از پروتکل‌های Xray-Core:** مدیریت کامل VLESS (REALITY / XTLS-Vision / XHTTP / WS / gRPC)، VMess، Trojan، Shadowsocks 2022، WireGuard، AmneziaWG، Hysteria2 و TUIC v5.
-- **استودیوی Over-Tun v6.0:** مدیریت تانل‌های کم‌پینگ چندسروره مخصوص گیمینگ و انتقال ترافیک پایدار، همراه با تست زنده پینگ/سرعت و کنترل اسپوف.
-- **سیستم Smart Direct & Gaming:** تولید آنی فایل `.conf` برای WireGuard و AmneziaWG همراه با پایشگر خودکار ۳ دقیقه‌ای (`overpanel-direct-watch.timer`) جهت ترمیم خودکار در صورت اختلال.
-- **پورتال نمایندگی (`/reseller`):** مدیریت چندنماینده با کنترل دقیق سهمیه حجم و تاریخ انقضا (`overpanel-reseller-sync.timer`)، احراز هویت دومرحله‌ای (2FA) و برندینگ اختصاصی صفحه ساب هر نماینده.
-- **شخصی‌سازی زنده ساب مالک (`/panel/sub-customizer`):** پیش‌نمایش زنده در نمای موبایل و دسکتاپ، ۶ تم اختصاصی صفحه ساب، دکمه پشتیبانی و کانال تلگرام، بنر اطلاعیه، کنترل نمایش QR و متن فوتر دلخواه.
-- **محدودیت هوشمند IP و HWID:** اعمال دقیق محدودیت اتصال هم‌زمان سازگار با سرورهای تانل‌شده از طریق سرویس `overpanel-iplimit.timer`.
-- **۶ تم لوکس و رابط کاربری مدرن:** شامل تم‌های Gold، Cyan، Emerald، Crimson، Amethyst و تم روشن Ivory.
-- **بهینه‌سازی حداکثری سرعت:** کش حافظه‌ای Go برای صفحه ساب و نشست‌های ادمین (SHA-256)، پراگماهای SQLite WAL برای جلوگیری از قفل دیتابیس و رندر بهینه رابط کاربری.
-
----
-
-## حمایت و کیف‌پول‌ها
-
-در صورت تمایل برای حمایت از توسعه **Over-Panel** می‌توانید از طریق ولت‌های زیر اقدام کرده و رسید تراکنش را به [@it4ebii](https://t.me/it4ebii) ارسال کنید:
-
-| ارز | شبکه | آدرس کیف‌پول |
-|---|---|---|
-| **TON** | TON Network | `UQBOw57E94cp05dq5JHrdJAdYEG5I0FxSj6gMRlDGu6jaRwV` |
-| **TRX** | TRON (TRC20) | `TFVPGs4Qd3xJ3JysvrPMzPJqokPSefb2D9` |
-| **USDT** | TRON (TRC20) | `TFWsZ269NENVV4BHMEaM9gJ8jGgee92voz` |
-| **BNB** | BNB Smart Chain (BEP20) | `0x3c1ec67272F12A538E714CaBb74e079A115E1f7f` |
-
----
-
-## تاریخچه ستاره‌ها
-
-<div align="center">
-<a href="[https://www.star-history.com/#ibooplay/Over-Panel&Date](https://www.star-history.com/#ibooplay/Over-Panel&Date)">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="[https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date&theme=dark](https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date&theme=dark)" />
-   <source media="(prefers-color-scheme: light)" srcset="[https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date](https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date)" />
-   <img alt="نمودار تاریخچه ستاره‌ها" src="[https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date](https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date)" />
- </picture>
-</a>
-</div>
-
----
-
-## لایسنس
-
-تمامی حقوق برای **Over-Panel (ibooplay)** محفوظ است (**All Rights Reserved**).  
-برای مطالعه شرایط استفاده و محدودیت‌ها، فایل [LICENSE](LICENSE) را ببینید.
+این پروژه برای مدیریت شبکه، یادگیری و استفاده‌ی شخصی ساخته شده و مسئولیت رعایت قانون با استفاده‌کننده است. تمام حقوق برای Over-Panel (ibooplay) محفوظ است؛ [لایسنس](LICENSE) را ببینید.
 
 </div>

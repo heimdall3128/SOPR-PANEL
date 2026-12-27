@@ -1,252 +1,134 @@
-[English](README.md) | [فارسی](README.fa.md) | [Changelog](CHANGELOG.md) | [API](API.md)
-
 <p align="center">
-  <picture>
-    <img alt="Over-Panel" src="./media/logo.png" width="220">
-  </picture>
+  <img src="docs/images/banner-en.webp" alt="Over-Panel: your Xray server, customers, resellers and Telegram sales bot in one panel" width="100%">
 </p>
 
-<div align="center">
+<p align="center">
+  <a href="https://github.com/ibooplay/Over-Panel/releases/latest"><img src="https://img.shields.io/github/v/release/ibooplay/Over-Panel?style=flat-square&label=release&labelColor=1b1d22&color=d6a63a" alt="Latest release"></a>
+  <a href="https://github.com/ibooplay/Over-Panel/releases"><img src="https://img.shields.io/github/downloads/ibooplay/Over-Panel/total?style=flat-square&label=downloads&labelColor=1b1d22&color=d6a63a" alt="Downloads"></a>
+  <a href="https://github.com/ibooplay/Over-Panel/stargazers"><img src="https://img.shields.io/github/stars/ibooplay/Over-Panel?style=flat-square&label=stars&labelColor=1b1d22&color=d6a63a" alt="Stars"></a>
+  <a href="https://t.me/OveralTeam"><img src="https://img.shields.io/badge/telegram-OveralTeam-d6a63a?style=flat-square&labelColor=1b1d22&logo=telegram&logoColor=white" alt="Telegram channel"></a>
+</p>
 
-# Over-Panel
+<p align="center">
+  <b>English</b> &nbsp;|&nbsp;
+  <a href="README.fa.md">فارسی</a> &nbsp;|&nbsp;
+  <a href="docs/guide.md">Guide</a> &nbsp;|&nbsp;
+  <a href="docs/API.md">API</a> &nbsp;|&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-**Advanced High-Speed Web Panel • Built on Xray-Core**  
-**Powered by Over-Tun v6.0 Gaming Tunnels, Smart Direct, Reseller Portal & Live Subscription Customizer**
+## Install
 
-[![Release](https://img.shields.io/github/v/release/ibooplay/Over-Panel.svg?style=flat-square&color=e2be5b)]([https://github.com/ibooplay/Over-Panel/releases](https://github.com/ibooplay/Over-Panel/releases))
-[![Downloads](https://img.shields.io/github/downloads/ibooplay/Over-Panel/total.svg?style=flat-square&color=38bdf8)](https://github.com/ibooplay/Over-Panel/releases)
-[![Stars](https://img.shields.io/github/stars/ibooplay/Over-Panel.svg?style=flat-square&color=34d399)](https://github.com/ibooplay/Over-Panel/stargazers)
-[![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-a78bfa.svg?style=flat-square)](LICENSE)
-[![Telegram](https://img.shields.io/badge/Telegram-@it4ebii-26A5E4.svg?style=flat-square&logo=telegram&logoColor=white)](https://t.me/it4ebii)
-
-</div>
-
-> **Disclaimer:** This project is developed strictly for network administration, learning, and personal communication. Please do not use it for illegal purposes. Users are solely responsible for compliance with applicable laws.
-
-**If you find this project useful, please consider giving it a star** :star2:
-
-**USDT (TRC20):** `TFWsZ269NENVV4BHMEaM9gJ8jGgee92voz`
-
----
-
-## Quick Install & Upgrade
-
-Run the following command as `root` on your server:
+Run this as `root` on a fresh Ubuntu 20.04+ or Debian 11+ server (amd64):
 
 ```sh
 bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/install.sh)
 ```
 
-To update an existing installation while preserving your database, clients, and settings:
+The installer prints the address, user name and password at the end. To update later, with every client and setting kept:
 
 ```sh
 bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/update.sh)
 ```
 
----
+## A look inside
 
-## SSL Certificates & Multi-Domain
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/overview-en.webp" alt="Overview page"><br><b>Overview</b><br>Load, speed and connections of the server, live.</td>
+    <td width="50%"><img src="docs/images/clients-en.webp" alt="Clients page"><br><b>Clients</b><br>Who is online, who is about to run out, one window to charge them.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/inbounds-en.webp" alt="Inbounds page"><br><b>Inbounds</b><br>Every port and protocol, with the tunnel addresses users connect through.</td>
+    <td><img src="docs/images/warp-en.webp" alt="WARP page"><br><b>WARP</b><br>One switch sends all traffic, or only chosen sites, out through Cloudflare.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/resellers-en.webp" alt="Resellers page"><br><b>Resellers</b><br>Each one gets a quota, a deadline and a private portal.</td>
+    <td><img src="docs/images/api-en.webp" alt="Reseller API page"><br><b>Reseller API</b><br>Resellers connect their own sales bot with an address and a key.</td>
+  </tr>
+</table>
 
-<details>
-  <summary>Click for SSL certificate & multi-domain setup details</summary>
+The same on a phone, next to the mini app customers get inside Telegram:
 
-### 1. Domains & SSL Studio (Built-in)
+<img src="docs/images/phones-en.webp" alt="The panel and the Telegram mini app on phones" width="100%">
 
-**Over-Panel** allows assigning dedicated domains and SSL certificates per service:
+Six themes, one of them light, and eleven languages with right-to-left support:
 
-- Dedicated **Main Panel** domain
-- Separate **Subscription** links domain
-- Dedicated **Reseller Portal (`/reseller`)** domain
-- **Sales Bot** and **Payment Gateway** domains
+<img src="docs/images/themes.webp" alt="The overview page in all six themes" width="100%">
 
-### 2. Automatic SSL with ACME (During Install or CLI)
+## What it does
 
-1. Make sure your domain's `A` record points to your server IP and port `80` is free.
-2. Select **Let's Encrypt** during `install.sh` or run `over-panel` in your terminal.
-3. Certificates are stored under `/root/cert/<your-domain>/` and applied to the panel automatically.
+| | |
+| :-- | :-- |
+| **Protocols** | VLESS (Reality, Vision, XHTTP, WebSocket, gRPC), VMess, Trojan, Shadowsocks 2022, Hysteria2, TUIC v5, WireGuard, AmneziaWG, MTProto |
+| **Clients** | Volume, days and device limits, start on first use, groups, bulk actions, a branded subscription page with QR codes |
+| **Resellers** | Own portal and address, quota and deadline, two-factor login, own look for the subscription page, API for their bot |
+| **Sales bot** | Sells and renews in Telegram by card, wallet or online gateway, with a mini app, agents, discounts, tickets and backups. Also works with 3x-ui, Marzban and PasarGuard servers |
+| **Tunnels** | Over-Tun for gaming and Iran to abroad routes, direct WireGuard and AmneziaWG files, addresses per inbound |
+| **Domains and SSL** | A separate domain for the panel, portal, subscriptions and bot, with free certificates that renew on their own |
+| **Safety** | A broken inbound is switched off instead of stopping Xray, IP limits that understand tunnels, private addresses for every portal |
 
-### 3. Manual Certificate via Certbot
+## New in 1.6.0
 
-```sh
-apt-get install certbot -y
-certbot certonly --standalone --agree-tos --register-unsafely-without-email -d yourdomain.com
-certbot renew --dry-run
+- **New look** for every page, on desktop and phone, in all six themes.
+- **Reseller API**, so resellers can sell through their own bot.
+- **WARP page** with automatic address change and WARP+ keys.
+- **Sales bot** tested button by button. WireGuard, Reality, Shadowsocks and Hysteria services now connect, and WireGuard services sold earlier repair themselves.
+- **Xray stays up** when one inbound has a missing certificate or a wrong key.
+- **Security fix:** client names and links are no longer readable without a login. Please update.
+
+The full list is in the [release notes](docs/releases/v1.6.0.md).
+
+## Connect a reseller's bot
+
+1. The reseller opens **Panel settings**, then **Connect a bot (API)**, and creates a key.
+2. In the bot, add a server of the **3x-ui (Sanaei)** kind with the address and user name from that page. The key is the password.
+3. Make plans on a **shared port** and take the inbound number from the list on the same page.
+
+Developers can use the [JSON API](docs/API.md) directly.
+
+## Commands
+
+| Command | |
+| :-- | :-- |
+| `over-panel` | Panel menu: restart, logs, certificate, new password, update |
+| `over-tun` | Tunnel menu |
+| `cat /etc/over-panel/install-result.env` | First user name, password and address |
+
+Certificates, nginx in front of the panel and installing a particular version are in the [guide](docs/guide.md).
+
+## What is where
+
+```text
+install.sh  update.sh   install or update a server
+panel/                  pages the browser loads: panel, reseller portal, subscription page
+services/               what runs behind them: resellers, domains, limits, tunnels, sales bot
+cli/                    the over-panel and over-tun menus
+bot/                    the Telegram sales bot
+docs/                   guide, API, release notes, pictures
+tools/                  builds a release package
 ```
 
-</details>
+## Support the project
+
+A star helps others find it. To help with the costs, send any amount and the receipt to [@it4ebii](https://t.me/it4ebii):
+
+| Coin | Network | Address |
+| :-- | :-- | :-- |
+| USDT | TRON (TRC20) | `TFWsZ269NENVV4BHMEaM9gJ8jGgee92voz` |
+| TRX | TRON (TRC20) | `TFVPGs4Qd3xJ3JysvrPMzPJqokPSefb2D9` |
+| TON | TON | `UQBOw57E94cp05dq5JHrdJAdYEG5I0FxSj6gMRlDGu6jaRwV` |
+| BNB | BNB Smart Chain (BEP20) | `0x3c1ec67272F12A538E714CaBb74e079A115E1f7f` |
+
+<p align="center">
+  <a href="https://www.star-history.com/#ibooplay/Over-Panel&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date&theme=dark">
+      <img src="https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date" alt="Star history" width="640">
+    </picture>
+  </a>
+</p>
 
 ---
 
-## Manual Install & Upgrade
-
-<details>
-  <summary>Click for manual release installation details</summary>
-
-#### Steps
-
-1. Download the latest release archive directly from GitHub:
-
-```sh
-ARCH=$(uname -m)
-case "${ARCH}" in
-  x86_64|amd64) OP_ARCH="amd64" ;;
-  aarch64|arm64) OP_ARCH="arm64" ;;
-  *) echo "Unsupported arch: ${ARCH}"; exit 1 ;;
-esac
-
-wget -O over-panel-linux-${OP_ARCH}.tar.gz \
-  https://github.com/ibooplay/Over-Panel/releases/latest/download/over-panel-linux-${OP_ARCH}.tar.gz
-```
-
-2. Extract the package, set executable permissions, and start the `systemd` service:
-
-```sh
-systemctl stop over-panel 2>/dev/null || true
-rm -rf /tmp/op-manual && mkdir -p /tmp/op-manual /usr/local/over-panel /etc/over-panel
-tar -xzf over-panel-linux-${OP_ARCH}.tar.gz -C /tmp/op-manual
-cp -rf /tmp/op-manual/over-panel/* /usr/local/over-panel/
-chmod +x /usr/local/over-panel/over-panel /usr/local/over-panel/bin/xray-linux-* 2>/dev/null || true
-cp -f /usr/local/over-panel/over-panel.sh /usr/bin/over-panel && chmod +x /usr/bin/over-panel
-cp -f /usr/local/over-panel/over-tun.sh /usr/local/bin/over-tun && chmod +x /usr/local/bin/over-tun
-systemctl daemon-reload
-systemctl enable --now over-panel
-```
-
-</details>
-
----
-
-## Nginx Reverse Proxy
-
-<details>
-  <summary>Click for Nginx reverse proxy & subscription subpath configuration</summary>
-
-#### Main Panel Reverse Proxy
-
-```nginx
-location / {
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header Range $http_range;
-    proxy_set_header If-Range $http_if_range;
-    proxy_redirect off;
-    proxy_pass http://127.0.0.1:2053;
-}
-```
-
-#### Subscription Subpath (`/sub`)
-
-- Ensure the subscription URI path in panel settings matches the Nginx location block.
-
-```nginx
-location /sub {
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header Range $http_range;
-    proxy_set_header If-Range $http_if_range;
-    proxy_redirect off;
-    proxy_pass http://127.0.0.1:2053;
-}
-```
-
-</details>
-
----
-
-## CLI Commands & Services
-
-<details>
-  <summary>Click to view CLI management commands and systemd timers</summary>
-
-| Command | Description |
-|---|---|
-| `over-panel` | Open interactive panel management menu |
-| `over-tun` | Open Over-Tun v6.0 gaming tunnel CLI menu |
-| `systemctl status over-panel` | Check main panel service status |
-| `systemctl status overpanel-direct-watch.timer` | Check Smart Direct 3-minute auto-heal watchdog |
-| `cat /etc/over-panel/install-result.env` | Display initial username, password, and access URL |
-
-</details>
-
----
-
-## Recommended Operating Systems
-
-- Ubuntu 20.04 / 22.04 / 24.04 LTS
-- Debian 11 / 12
-
-## Supported Architectures
-
-<details>
-  <summary>Click for supported CPU architecture details</summary>
-
-- **amd64 (`x86_64`)**: Fully supported and available in the official GitHub Release for Linux VPS and dedicated servers.
-- **arm64 (`aarch64`)**: Installer architecture detection ready (ARM64 release builds planned for upcoming versions).
-
-</details>
-
-## Languages
-
-Over-Panel supports **10 languages** with instant RTL/LTR switching and a built-in language & theme dock on the login screen:
-
-- English
-- Persian (فارسی)
-- Arabic
-- Turkish
-- Russian
-- Chinese
-- Spanish
-- French
-- German
-- Ukrainian
-
----
-
-## Features
-
-- **Full Xray-Core Protocol Suite:** Complete support for VLESS (REALITY / XTLS-Vision / XHTTP / WS / gRPC), VMess, Trojan, Shadowsocks 2022, WireGuard, AmneziaWG, Hysteria2, and TUIC v5.
-- **Over-Tun v6.0 Studio:** Low-latency multi-server gaming tunnel studio with live latency/throughput diagnostics and spoof controls.
-- **Smart Direct & Gaming:** Instant WireGuard and AmneziaWG `.conf` generation backed by a 3-minute auto-heal watchdog (`overpanel-direct-watch.timer`).
-- **Reseller Portal (`/reseller`):** Multi-reseller management with automated quota and expiry enforcement (`overpanel-reseller-sync.timer`), 2FA, and per-reseller subscription branding.
-- **Live Owner Sub Customizer (`/panel/sub-customizer`):** Real-time mobile and desktop preview, 6 subscription themes, Telegram support & channel links, notice banner, QR visibility toggle, and custom footer text.
-- **Tunnel-Aware IP & HWID Limits:** Accurate concurrent connection enforcement compatible with tunneled setups via `overpanel-iplimit.timer`.
-- **6 Luxury Themes:** Gold, Cyan, Emerald, Crimson, Amethyst, and Ivory light theme.
-- **High-Performance Architecture:** Go in-memory subscription page & SHA-256 session caching, SQLite WAL + memory pragmas, and optimized UI rendering.
-
----
-
-## Support & Crypto Wallets
-
-If you'd like to support ongoing development of **Over-Panel**, you can contribute via the wallets below and send your transaction receipt to [@it4ebii](https://t.me/it4ebii):
-
-| Asset | Network | Wallet Address |
-|---|---|---|
-| **TON** | TON Network | `UQBOw57E94cp05dq5JHrdJAdYEG5I0FxSj6gMRlDGu6jaRwV` |
-| **TRX** | TRON (TRC20) | `TFVPGs4Qd3xJ3JysvrPMzPJqokPSefb2D9` |
-| **USDT** | TRON (TRC20) | `TFWsZ269NENVV4BHMEaM9gJ8jGgee92voz` |
-| **BNB** | BNB Smart Chain (BEP20) | `0x3c1ec67272F12A538E714CaBb74e079A115E1f7f` |
-
----
-
-## Star History
-
-<div align="center">
-<a href="https://www.star-history.com/#ibooplay/Over-Panel&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ibooplay/Over-Panel&type=Date" />
- </picture>
-</a>
-</div>
-
----
-
-## License
-
-Copyright © 2026 **Over-Panel (ibooplay)**. All Rights Reserved.  
-See the [LICENSE](LICENSE) file for terms of use and restrictions.
+Made for network administration, learning and personal use. You are responsible for following the law where you use it. Copyright © 2026 Over-Panel (ibooplay), all rights reserved, see the [license](LICENSE).
