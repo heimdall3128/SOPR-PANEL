@@ -223,15 +223,21 @@ replace_xui_script() {
 
 # The menu must match the installed panel, so update it from that release's
 # tag; fall back to main only when no script is published for the version.
+# Since v1.6.0 the script lives in cli/, older releases have it at the top.
 installed_script_url() {
-    local ver
-    ver=$("${xui_folder}/over-panel" -v 2> /dev/null | tr -d '[:space:]')
-    if [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && curl -fsIL -o /dev/null "https://raw.githubusercontent.com/ibooplay/Over-Panel/v${ver}/over-panel.sh"; then
-        echo "https://raw.githubusercontent.com/ibooplay/Over-Panel/v${ver}/over-panel.sh"
-    else
-        echo -e "${yellow}No over-panel.sh published for the installed version (${ver:-unknown}), using main${plain}" >&2
-        echo "https://raw.githubusercontent.com/ibooplay/Over-Panel/main/over-panel.sh"
+    local ver path raw="https://raw.githubusercontent.com/ibooplay/Over-Panel"
+    ver=$(tr -d '[:space:]v' < "${xui_folder}/VERSION" 2> /dev/null)
+    [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ver=$("${xui_folder}/over-panel" -v 2> /dev/null | tr -d '[:space:]')
+    if [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        for path in cli/over-panel.sh over-panel.sh; do
+            if curl -fsIL -o /dev/null "${raw}/v${ver}/${path}"; then
+                echo "${raw}/v${ver}/${path}"
+                return 0
+            fi
+        done
     fi
+    echo -e "${yellow}No over-panel.sh published for the installed version (${ver:-unknown}), using main${plain}" >&2
+    echo "${raw}/main/cli/over-panel.sh"
 }
 
 update_menu() {
@@ -259,7 +265,7 @@ legacy_version() {
     echo -e "${yellow}Available releases:${plain}"
     curl -fsSL "https://github.com/ibooplay/Over-Panel/releases.atom" 2>/dev/null \
       | grep -oE 'releases/tag/[^"<]+' | sed 's|releases/tag/|  - |' | awk '!seen[$0]++' | head -n 12 \
-      || echo "  (e.g. v1.5.0, v1.4.0, v1.3.0)"
+      || echo "  (e.g. v1.6.0, v1.5.0, v1.4.0)"
     echo -n "Enter the panel version (like 1.2.0 or v1.2.0): "
     read -r tag_version
 
