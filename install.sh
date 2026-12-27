@@ -181,7 +181,7 @@ if [[ -f "${INSTALL_DIR}/over-panel.sh" ]]; then
   chmod +x /usr/bin/over-panel
   ln -sf /usr/bin/over-panel /usr/bin/overpanel
 fi
-if curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPO}/main/over-panel.sh?t=$(date +%s)" -o /tmp/over-panel-pkg/over-panel.sh.cli 2>/dev/null && bash -n /tmp/over-panel-pkg/over-panel.sh.cli 2>/dev/null; then
+if curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPO}/main/cli/over-panel.sh?t=$(date +%s)" -o /tmp/over-panel-pkg/over-panel.sh.cli 2>/dev/null && bash -n /tmp/over-panel-pkg/over-panel.sh.cli 2>/dev/null; then
   cp -f /tmp/over-panel-pkg/over-panel.sh.cli /usr/bin/over-panel
   chmod +x /usr/bin/over-panel
   ln -sf /usr/bin/over-panel /usr/bin/overpanel
@@ -495,17 +495,30 @@ OP_DIR="${INSTALL_DIR:-/usr/local/over-panel}"
 OP_RAW="https://raw.githubusercontent.com/ibooplay/Over-Panel/main"
 OP_BUST="$(date +%s)"
 mkdir -p "${OP_DIR}/dist"
-_op_get(){ local r="$1" d="$2" m="${3:-}" z="${4:-100}"; if [[ -f "$d" ]] && [[ $(wc -c < "$d" 2>/dev/null || echo 0) -ge "$z" ]] && { [[ -z "$m" ]] || grep -q "$m" "$d" 2>/dev/null; }; then return 0; fi; curl -fsSL --retry 5 "${OP_RAW}/${r}?t=${OP_BUST}" -o "${d}.tmp" && mv -f "${d}.tmp" "$d" || rm -f "${d}.tmp"; }
-_op_get "ov_online_badge.js" "${OP_DIR}/ov_online_badge.js" "OP_V152_FLASH_ORDER" 100000
-_op_get "overpanel-reseller.py" "${OP_DIR}/overpanel-reseller.py" "has_assign_op" 50000
-_op_get "reseller_portal.html" "${OP_DIR}/reseller_portal.html" "OP_MOBILE_NAV_FIX_START" 100000
-_op_get "dist/openapi.json" "${OP_DIR}/dist/openapi.json" '"openapi"' 50000
+# _op_get <file in the repository> <file on the server> <text only this version has> <smallest size>
+# The release already holds every file, so this only fetches what is missing or older than the installer.
+# A version chosen by hand (install.sh v1.5.0) keeps the files of its own release.
+_op_get(){
+  local r="$1" d="$2" m="${3:-}" z="${4:-100}"
+  [[ -n "${REQ_TAG:-}" ]] && m=""
+  if [[ -f "$d" ]] && [[ $(wc -c < "$d" 2>/dev/null || echo 0) -ge "$z" ]] && { [[ -z "$m" ]] || grep -q "$m" "$d" 2>/dev/null; }; then return 0; fi
+  curl -fsSL --retry 5 "${OP_RAW}/${r}?t=${OP_BUST}" -o "${d}.tmp" && mv -f "${d}.tmp" "$d" || rm -f "${d}.tmp"
+}
+_op_get "panel/ov_online_badge.js" "${OP_DIR}/ov_online_badge.js" "OP_V197_NOTES_START" 100000
+_op_get "panel/reseller_portal.html" "${OP_DIR}/reseller_portal.html" "opr_" 100000
+_op_get "panel/sub_page.html" "${OP_DIR}/sub_page.html" "__opRaw" 100000
+_op_get "panel/openapi.json" "${OP_DIR}/dist/openapi.json" '"openapi"' 50000
 cp -f "${OP_DIR}/dist/openapi.json" "${OP_DIR}/openapi.json" 2>/dev/null || true
-_op_get "overpanel-online-api.py" "${OP_DIR}/overpanel-online-api.py" "OP_RESELLER_CLEAN_NGX_V2" 20000
-_op_get "overpanel-online-api.service" "${OP_DIR}/overpanel-online-api.service" "overpanel-online-api.py" 50
+_op_get "services/overpanel-reseller.py" "${OP_DIR}/overpanel-reseller.py" "class ResellerApi" 50000
+_op_get "services/overpanel-domains.py" "${OP_DIR}/overpanel-domains.py" "cmd_refresh" 10000
+_op_get "services/overpanel-iplimit.py" "${OP_DIR}/overpanel-iplimit.py" "UNTIL_ADMIN" 10000
+_op_get "services/overtun-orchestrator.py" "${OP_DIR}/overtun-orchestrator.py" "own_ip" 30000
+_op_get "services/overpanel-salesbot.py" "${OP_DIR}/overpanel-salesbot.py" "BOT_ALL" 30000
+_op_get "services/overpanel-online-api.py" "${OP_DIR}/overpanel-online-api.py" "OV_RESELLER_API_START" 20000
+_op_get "services/overpanel-online-api.service" "${OP_DIR}/overpanel-online-api.service" "overpanel-online-api.py" 50
 [[ -s "${OP_DIR}/overpanel-online-api.py" ]] && install -m 755 "${OP_DIR}/overpanel-online-api.py" /usr/local/bin/overpanel-online-api.py
 [[ -s "${OP_DIR}/overpanel-online-api.service" ]] && cp -f "${OP_DIR}/overpanel-online-api.service" /etc/systemd/system/overpanel-online-api.service
-chmod 755 "${OP_DIR}/overpanel-reseller.py" 2>/dev/null || true
+chmod 755 "${OP_DIR}"/overpanel-{reseller,domains,iplimit,salesbot}.py 2>/dev/null || true
 command -v nginx >/dev/null 2>&1 || { command -v apt-get >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=30 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=30 install -y -qq nginx python3; } >/dev/null 2>&1 || true
 systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl enable --now nginx >/dev/null 2>&1 || true
@@ -513,11 +526,13 @@ systemctl enable over-panel overpanel-online-api.service overpanel-reseller-sync
 systemctl restart overpanel-online-api.service >/dev/null 2>&1 || true
 sleep 2
 if [[ -f /etc/nginx/conf.d/overpanel-online-badge.conf ]]; then
-  sed -i 's|/__ov_badge\.js?v=[^"]*|/__ov_badge.js?v='"${LATEST_TAG:-v1.4.0}-${OP_BUST}"'|g' /etc/nginx/conf.d/overpanel-online-badge.conf 2>/dev/null || true
+  sed -i 's|/__ov_badge\.js?v=[^"]*|/__ov_badge.js?v='"${LATEST_TAG:-v1.6.0}-${OP_BUST}"'|g' /etc/nginx/conf.d/overpanel-online-badge.conf 2>/dev/null || true
   nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
 fi
+python3 "${OP_DIR}/overpanel-domains.py" refresh </dev/null >/dev/null 2>&1 || true
+[[ -f /etc/overal/config.php ]] && python3 "${OP_DIR}/overpanel-salesbot.py" private-panel </dev/null >/dev/null 2>&1 || true
 systemctl restart over-panel >/dev/null 2>&1 || true
-echo "${LATEST_TAG:-v1.4.0}" > "${OP_DIR}/VERSION" 2>/dev/null || true
+echo "${LATEST_TAG:-v1.6.0}" > "${OP_DIR}/VERSION" 2>/dev/null || true
 # === OP_V140_FULL_SYNC_END ===
 CACHE_VER="${LATEST_TAG}-$(date +%s)"
 if [[ -f /usr/local/bin/overpanel-online-api.py ]]; then
