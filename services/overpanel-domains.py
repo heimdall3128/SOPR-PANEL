@@ -12,6 +12,7 @@ both the Subscription Page (default) and the Reseller Portal (login + sidebar).
 """
 import datetime
 import glob
+import ipaddress
 import json
 import os
 import re
@@ -111,35 +112,57 @@ def get_panel_settings():
 
 
 def get_server_ipv4():
+    """Public addresses of this server, the one of the default route first. Private ones (10.x of a VPN interface) only when there is nothing else."""
     cache_file = "/tmp/op_pub_ip.cache"
-    ips = set()
+    ips = []
+
+    def add(ip):
+        ip = str(ip or "").strip()
+        if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) and not ip.startswith("127.") and ip not in ips:
+            ips.append(ip)
+
+    def ordered():
+        pub = [ip for ip in ips if is_public_ip(ip)]
+        return pub or ips
+
+    try:
+        out = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True, timeout=3).stdout
+        add((re.search(r"\bsrc ([0-9.]+)", out) or [None, ""])[1])
+    except Exception:
+        pass
     try:
         out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout
-        for tok in out.split():
-            if re.match(r"^\d+\.\d+\.\d+\.\d+$", tok) and not tok.startswith("127."):
-                ips.add(tok)
+        for tok in sorted(out.split()):
+            add(tok)
     except Exception:
         pass
     try:
         if os.path.isfile(cache_file) and (time.time() - os.path.getmtime(cache_file)) < 300:
             cached_pub = open(cache_file, "r", encoding="utf-8").read().strip()
             if re.match(r"^\d+\.\d+\.\d+\.\d+$", cached_pub):
-                ips.add(cached_pub)
-                return sorted(ips)
+                add(cached_pub)
+                return ordered()
     except Exception:
         pass
     try:
         r = subprocess.run(["curl", "-4fsS", "--max-time", "2", "https://api.ipify.org"], capture_output=True, text=True, timeout=3)
         pub = (r.stdout or "").strip()
         if re.match(r"^\d+\.\d+\.\d+\.\d+$", pub):
-            ips.add(pub)
+            add(pub)
             try:
                 open(cache_file, "w", encoding="utf-8").write(pub)
             except Exception:
                 pass
     except Exception:
         pass
-    return sorted(ips)
+    return ordered()
+
+
+def is_public_ip(ip):
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
 
 
 def resolve_domain_ips(domain):
@@ -157,16 +180,18 @@ def cert_info(domain):
     kfile = f"/etc/letsencrypt/live/{domain}/privkey.pem"
     if not (os.path.isfile(cfile) and os.path.isfile(kfile)):
         return {"hasSsl": False, "daysLeft": 0, "certFile": "", "keyFile": ""}
-    days_left = 0
+    days_left, days_total = 0, 90
     try:
-        out = subprocess.run(["openssl", "x509", "-enddate", "-noout", "-in", cfile], capture_output=True, text=True, timeout=5).stdout
-        m = re.search(r"notAfter=(.+)", out)
+        out = subprocess.run(["openssl", "x509", "-startdate", "-enddate", "-noout", "-in", cfile], capture_output=True, text=True, timeout=5).stdout
+        m, b = re.search(r"notAfter=(.+)", out), re.search(r"notBefore=(.+)", out)
         if m:
             dt = datetime.datetime.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z")
-            days_left = max(0, int((dt - datetime.datetime.utcnow()).total_seconds() // 86400))
+            days_left = max(0, int((dt - datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)).total_seconds() // 86400))
+            if b:
+                days_total = max(1, round((dt - datetime.datetime.strptime(b.group(1).strip(), "%b %d %H:%M:%S %Y %Z")).total_seconds() / 86400))
     except Exception:
         pass
-    return {"hasSsl": True, "daysLeft": days_left, "certFile": cfile, "keyFile": kfile}
+    return {"hasSsl": True, "daysLeft": days_left, "daysTotal": days_total, "certFile": cfile, "keyFile": kfile}
 
 
 def find_php_fpm_sock():
@@ -212,40 +237,62 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
     )
 
     if svc == "reseller":
+        fwd = (
+            "        proxy_set_header Host $host;\n"
+            "        proxy_set_header X-Real-IP $remote_addr;\n"
+            "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+            "        proxy_set_header X-Forwarded-Proto $scheme;\n"
+        )
+        # every reseller has an own secret address: https://<domain>/reseller/<code>; everything else is 404
         body = (
-            f"    location = / {{\n"
-            f"        proxy_pass {wproto}://127.0.0.1:{wport}{bp}/reseller;\n"
-            f"        proxy_ssl_verify off;\n"
-            f"        proxy_set_header Host $host;\n"
-            f"        proxy_set_header X-Real-IP $remote_addr;\n"
-            f"        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-            f"        proxy_set_header X-Forwarded-Proto $scheme;\n"
+            f"    gzip on;\n    gzip_proxied any;\n    gzip_types application/json;\n"
+            f"    location ~* \"^/reseller/(?:sub-preview|manifest)\" {{\n"
+            f"        rewrite ^ {bp}$uri break;\n"
+            f"        proxy_pass {wproto}://127.0.0.1:{wport};\n"
+            f"        proxy_ssl_verify off;\n{fwd}"
             f"    }}\n"
-            f"    location /reseller {{\n"
-            f"        proxy_pass {wproto}://127.0.0.1:{wport}{bp}/reseller;\n"
-            f"        proxy_ssl_verify off;\n"
-            f"        proxy_set_header Host $host;\n"
-            f"        proxy_set_header X-Real-IP $remote_addr;\n"
-            f"        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-            f"        proxy_set_header X-Forwarded-Proto $scheme;\n"
+            f"    location ~* \"^/reseller/[a-z0-9_-]+(?:/|/api(?:/.*)?)?$\" {{\n"
+            f"        proxy_pass http://127.0.0.1:2055;\n"
+            f"        proxy_set_header X-OV-Reseller 1;\n{fwd}"
             f"    }}\n"
             f"    location /reseller-api/ {{\n"
             f"        proxy_pass {wproto}://127.0.0.1:{wport}{bp}/reseller-api/;\n"
-            f"        proxy_ssl_verify off;\n"
-            f"        proxy_set_header Host $host;\n"
-            f"        proxy_set_header X-Real-IP $remote_addr;\n"
-            f"        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-            f"        proxy_set_header X-Forwarded-Proto $scheme;\n"
+            f"        proxy_ssl_verify off;\n{fwd}"
             f"    }}\n"
-            f"    location / {{\n"
-            f"        proxy_pass {wproto}://127.0.0.1:{wport}{bp}/reseller;\n"
-            f"        proxy_ssl_verify off;\n"
-            f"        proxy_set_header Host $host;\n"
-            f"        proxy_set_header X-Forwarded-Proto $scheme;\n"
-            f"    }}\n"
+            f"    location / {{ return 404; }}\n"
         )
     elif svc == "sub":
-        body = (
+        spath = str(ps.get("subPath") or "/sub/")
+        page = ""
+        if re.match(r"^/[A-Za-z0-9._~/-]+/$", spath):
+            # browsers get the current subscription page, VPN apps talk to the panel directly
+            hdr = (
+                "        proxy_set_header Host $host;\n"
+                "        proxy_set_header X-Real-IP $remote_addr;\n"
+                "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+                "        proxy_set_header X-Forwarded-Proto $scheme;\n"
+            )
+            direct = f"        proxy_pass {sproto}://127.0.0.1:{sport};\n        proxy_ssl_verify off;\n{hdr}"
+            page = (
+                f"    gzip on;\n    gzip_proxied any;\n"
+                f"    location ^~ {spath} {{\n"
+                f"        set $ov_html 0;\n"
+                f"        if ($http_accept ~* \"text/html\") {{ set $ov_html 1; }}\n"
+                f"        if ($arg_raw != \"\") {{ set $ov_html 0; }}\n"
+                f"        if ($request_method != GET) {{ set $ov_html 0; }}\n"
+                f"        error_page 418 = @ov_sub_page;\n"
+                f"        recursive_error_pages on;\n"
+                f"        if ($ov_html = 1) {{ return 418; }}\n{direct}    }}\n"
+                f"    location @ov_sub_page {{\n"
+                f"        proxy_pass http://127.0.0.1:2055;\n{hdr}"
+                f"        proxy_set_header X-OV-Sub-Page 1;\n"
+                f"        proxy_connect_timeout 2s;\n"
+                f"        proxy_intercept_errors on;\n"
+                f"        recursive_error_pages on;\n"
+                f"        error_page 502 503 504 = @ov_sub_direct;\n    }}\n"
+                f"    location @ov_sub_direct {{\n{direct}    }}\n"
+            )
+        body = page + (
             f"    location / {{\n"
             f"        proxy_pass {sproto}://127.0.0.1:{sport};\n"
             f"        proxy_ssl_verify off;\n"
@@ -260,6 +307,9 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
             f"    root {BOT_ROOT};\n"
             f"    index index.php index.html;\n"
             f"    client_max_body_size 64M;\n"
+            # the web panel of the bot opens on its own random address: /<code>/
+            f"    rewrite \"^/([a-z0-9]{{14}})/?$\" /panel/login.php last;\n"
+            f"    rewrite \"^/[a-z0-9]{{14}}/(.+)$\" /$1 last;\n"
             f"    location / {{\n"
             f"        try_files $uri $uri/ /index.php?$query_string;\n"
             f"    }}\n"
@@ -361,6 +411,35 @@ def update_panel_sub_domain_db(domain, cert_file="", key_file=""):
         pass
 
 
+RENEW_HOOK = "/etc/letsencrypt/renewal-hooks/deploy/over-panel-reload.sh"
+
+
+def auto_renew():
+    """True when this server renews certificates by itself (certbot's timer or its cron file)."""
+    try:
+        if subprocess.run(["systemctl", "is-active", "--quiet", "certbot.timer"], timeout=5).returncode == 0:
+            return True
+        if subprocess.run(["systemctl", "is-active", "--quiet", "snap.certbot.renew.timer"], timeout=5).returncode == 0:
+            return True
+    except Exception:
+        pass
+    return os.path.isfile("/etc/cron.d/certbot") and not os.path.isdir("/run/systemd/system")
+
+
+def ensure_renew_hook():
+    """certbot replaces the file by itself, but nginx keeps the old certificate until it is told to read it again."""
+    text = "#!/bin/sh\nnginx -t >/dev/null 2>&1 && systemctl reload nginx\n"
+    try:
+        if os.path.isfile(RENEW_HOOK) and open(RENEW_HOOK, encoding="utf-8").read() == text:
+            return
+        os.makedirs(os.path.dirname(RENEW_HOOK), exist_ok=True)
+        with open(RENEW_HOOK, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(RENEW_HOOK, 0o755)
+    except OSError:
+        pass
+
+
 def cmd_status():
     st = load_state()
     ps = get_panel_settings()
@@ -381,6 +460,7 @@ def cmd_status():
             "hasVhost": os.path.isfile(conf_path),
             "hasSsl": ci["hasSsl"],
             "daysLeft": ci["daysLeft"],
+            "daysTotal": ci.get("daysTotal", 90),
             "dnsIps": dns_ips,
             "dnsOk": dns_ok,
             "url": (f"https://{dom}" if ci["hasSsl"] else (f"http://{dom}" if dom else "")),
@@ -389,6 +469,7 @@ def cmd_status():
     return {
         "ok": True,
         "serverIps": srv_ips,
+        "autoRenew": auto_renew(),
         "panelSettings": {"webPort": ps["webPort"], "subPort": ps["subPort"], "subPath": ps["subPath"]},
         "services": services,
         "branding": st["branding"],
@@ -428,14 +509,18 @@ def cmd_save_domain(payload):
         dns_ips = resolve_domain_ips(domain)
         if srv_ips and dns_ips and not any(ip in srv_ips for ip in dns_ips):
             logs.append(f"[WARN] DNS A-record ({', '.join(dns_ips)}) does not match server IP ({', '.join(srv_ips)}). Trying Certbot anyway...")
-        cb = subprocess.run(
-            [
-                "certbot", "certonly", "--webroot", "-w", ACME_WEBROOT,
-                "-d", domain, "--non-interactive", "--agree-tos",
-                "--register-unsafely-without-email", "--keep-until-expiring",
-            ],
-            capture_output=True, text=True, timeout=90,
-        )
+        try:
+            cb = subprocess.run(
+                [
+                    "certbot", "certonly", "--webroot", "-w", ACME_WEBROOT,
+                    "-d", domain, "--non-interactive", "--agree-tos",
+                    "--register-unsafely-without-email", "--keep-until-expiring",
+                ],
+                capture_output=True, text=True, timeout=150,
+            )
+        except subprocess.TimeoutExpired:   # the domain is saved all the same; the certificate can be asked for again
+            cb = subprocess.CompletedProcess([], 1, "", "Let's Encrypt did not answer in time (timed out).")
+        ensure_renew_hook()
         if cb.returncode == 0:
             ssl_ok = cert_info(domain)["hasSsl"]
             logs.append(f"[OK] Let's Encrypt SSL issued for {domain}!")
@@ -445,6 +530,7 @@ def cmd_save_domain(payload):
 
     # 3. Write final HTTPS vhost if SSL exists
     if ssl_ok:
+        ensure_renew_hook()
         open(conf_path, "w", encoding="utf-8", newline="\n").write(build_vhost_conf(svc, domain, True, ps))
         t2 = subprocess.run(["nginx", "-t"], capture_output=True, text=True, timeout=15)
         if t2.returncode == 0:
@@ -489,12 +575,62 @@ def cmd_remove_domain(payload):
     subprocess.run(["nginx", "-t"], capture_output=True, timeout=10)
     subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, timeout=10)
     st = load_state()
-    st["domains"].pop(svc, None)
+    gone = str((st["domains"].pop(svc, None) or {}).get("domain") or "").strip().lower()
     save_state(st)
+    if svc == "sub":
+        clear_panel_sub_domain(gone)
     return {"ok": True, "service": svc, "state": cmd_status()}
 
 
+def clear_panel_sub_domain(domain):
+    """The panel keeps its own copy of the subscription domain. Without this the removed domain stayed in the links and on the page."""
+    if not os.path.isfile(PANEL_DB):
+        return
+    try:
+        conn = sqlite3.connect(PANEL_DB, timeout=15)
+        cur = dict(conn.execute("SELECT key, value FROM settings WHERE key IN ('subDomain', 'subCertFile', 'subKeyFile')").fetchall())
+        now = str(cur.get("subDomain") or "").strip().lower()
+        if now and (not domain or now == domain):
+            conn.execute("UPDATE settings SET value = '' WHERE key = 'subDomain'")
+            for k in ("subCertFile", "subKeyFile"):   # only the files this page has put there
+                if str(cur.get(k) or "").startswith(f"/etc/letsencrypt/live/{now}/"):
+                    conn.execute("UPDATE settings SET value = '' WHERE key = ?", (k,))
+            conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+def cmd_refresh():
+    """Write the nginx files of the saved domains again with the current layout (after an update). A file nginx refuses is put back."""
+    st, ps, done, failed = load_state(), get_panel_settings(), [], []
+    if any(cert_info(str((d or {}).get("domain") or ""))["hasSsl"] for d in st["domains"].values()):
+        ensure_renew_hook()
+    for svc in ("reseller", "sub", "salesbot"):
+        domain = str((st["domains"].get(svc) or {}).get("domain") or "").strip().lower()
+        conf_path = os.path.join(NGINX_CONF_DIR, f"overpanel-dom-{svc}.conf")
+        if not os.path.isfile(conf_path) or not DOMAIN_RE.match(domain):
+            continue
+        with open(conf_path, encoding="utf-8") as f:
+            old = f.read()
+        new = build_vhost_conf(svc, domain, cert_info(domain)["hasSsl"], ps)
+        if new == old:
+            continue
+        with open(conf_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(new)
+        if subprocess.run(["nginx", "-t"], capture_output=True, timeout=15).returncode == 0:
+            done.append(domain)
+        else:
+            with open(conf_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(old)
+            failed.append(domain)
+    if done:
+        subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, timeout=15)
+    return {"ok": not failed, "refreshed": done, "failed": failed}
+
+
 def cmd_renew_all():
+    ensure_renew_hook()
     r = subprocess.run(["certbot", "renew", "--quiet"], capture_output=True, text=True, timeout=120)
     subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, timeout=15)
     return {"ok": r.returncode == 0, "log": (r.stdout + "\n" + r.stderr).strip() or "All SSL certificates checked & renewed.", "state": cmd_status()}
@@ -567,6 +703,8 @@ def main():
             out = cmd_save_domain(payload)
         elif action == "remove-domain":
             out = cmd_remove_domain(payload)
+        elif action == "refresh":
+            out = cmd_refresh()
         elif action == "renew-all":
             out = cmd_renew_all()
         elif action == "save-branding":

@@ -40,7 +40,14 @@ DEFAULT_SETTINGS = {
     "cooldown_seconds": 300,
     "tunnel_burst_sensitivity": "balanced",  # conservative | balanced | strict
     "tunnel_ips": [],
+    "auto_detect_overtun": True,
+    "enforce_mode": "cooldown",  # cooldown | monitor | hard_disable
+    "strikes_required": 2,
+    "auto_rotate_log_mb": 15,
+    "whitelist_emails": [],
 }
+OVERTUN_DIR = "/etc/overtun"
+UNTIL_ADMIN = 10 * 365 * 86400  # "hard_disable" is a pause that never ends by itself
 
 LOG_RE = re.compile(
     r"^(\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+"
@@ -119,15 +126,73 @@ def save_settings(lconn, data):
             cur[k] = data[k]
     cur["window_seconds"] = max(30, min(600, int(cur.get("window_seconds", 90) or 90)))
     cur["cooldown_seconds"] = max(30, min(86400, int(cur.get("cooldown_seconds", 300) or 300)))
-    if not isinstance(cur.get("tunnel_ips"), list):
-        cur["tunnel_ips"] = []
-    cur["tunnel_ips"] = [str(x).strip() for x in cur["tunnel_ips"] if str(x).strip()]
+    cur["strikes_required"] = max(1, min(5, int(cur.get("strikes_required", 2) or 2)))
+    cur["auto_rotate_log_mb"] = max(5, min(200, int(cur.get("auto_rotate_log_mb", 15) or 15)))
+    if cur.get("enforce_mode") not in ("cooldown", "monitor", "hard_disable"):
+        cur["enforce_mode"] = "cooldown"
+    for k in ("tunnel_ips", "whitelist_emails"):
+        if not isinstance(cur.get(k), list):
+            cur[k] = []
+        cur[k] = list(dict.fromkeys(str(x).strip() for x in cur[k] if str(x).strip()))
     lconn.execute(
         "INSERT INTO iplimit_kv(k, v) VALUES('settings', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
         (json.dumps(cur, ensure_ascii=False),),
     )
     lconn.commit()
     return cur
+
+
+def overtun_peer_ips():
+    """Addresses of the servers on the other side of this machine's Over-Tun tunnels."""
+    found = set()
+    files = [os.path.join(OVERTUN_DIR, "tunnel.env")]
+    try:
+        base = os.path.join(OVERTUN_DIR, "tunnels")
+        files += [os.path.join(base, d, "tunnel.env") for d in os.listdir(base)]
+    except OSError:
+        pass
+    for path in files:
+        try:
+            text = open(path, "r", encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        for m in re.finditer(r"^[A-Z_]*(?:PEER|REMOTE|IRAN|KHAREJ)[A-Z_]*=['\"]?([0-9.]+|[0-9a-fA-F:]*:[0-9a-fA-F:]+)['\"]?\s*$", text, re.M):
+            try:
+                found.add(str(ipaddress.ip_address(m.group(1))))
+            except ValueError:
+                pass
+    return found
+
+
+def load_inbound_rows():
+    """Inbounds with their PROXY Protocol state, and when the panel last saw each client."""
+    inbs, seen = [], {}
+    if not os.path.isfile(PANEL_DB):
+        return inbs, seen
+    pconn = sqlite3.connect(PANEL_DB, timeout=10)
+    pconn.row_factory = sqlite3.Row
+    try:
+        for row in pconn.execute("SELECT id, remark, port, protocol, stream_settings FROM inbounds ORDER BY id").fetchall():
+            try:
+                ss = json.loads(row["stream_settings"] or "{}")
+            except Exception:
+                ss = {}
+            ss = ss if isinstance(ss, dict) else {}
+            so = ss.get("sockopt") if isinstance(ss.get("sockopt"), dict) else {}
+            inbs.append({
+                "id": int(row["id"]), "remark": str(row["remark"] or ""), "port": int(row["port"] or 0),
+                "protocol": str(row["protocol"] or ""), "network": str(ss.get("network") or "tcp"),
+                "accept_proxy_protocol": bool(so.get("acceptProxyProtocol")),
+            })
+        cols = {r[1] for r in pconn.execute("PRAGMA table_info(client_traffics)").fetchall()}
+        if "last_online" in cols:
+            for r in pconn.execute("SELECT email, last_online FROM client_traffics WHERE last_online > 0").fetchall():
+                seen[str(r["email"] or "").lower()] = int(r["last_online"]) / (1000 if int(r["last_online"]) > 10 ** 11 else 1)
+    except sqlite3.Error:
+        pass
+    finally:
+        pconn.close()
+    return inbs, seen
 
 
 def is_private_or_loopback(ip_str):
@@ -275,6 +340,10 @@ def analyze_sessions(lconn):
     window = int(cfg.get("window_seconds", 90) or 90)
     manual_tunnels = set(cfg.get("tunnel_ips") or [])
     clients, _, v3_hwids = load_panel_clients()
+    if cfg.get("auto_detect_overtun", True):
+        manual_tunnels |= overtun_peer_ips()
+    white = {str(x).lower() for x in cfg.get("whitelist_emails") or []}
+    inbounds_pp, last_seen = load_inbound_rows()
     log_path, log_active = find_xray_access_log()
     lines = tail_lines(log_path) if log_active else []
     now = time.time()
@@ -337,7 +406,7 @@ def analyze_sessions(lconn):
 
     sessions = {}
     all_keys = set(clients.keys()) | set(email_events.keys()) | set(db_devices.keys())
-    for key in all_keys:
+    for key in sorted(all_keys):  # the same order on every refresh
         cmeta = clients.get(key, {"email": key, "inbound_id": 0, "limit_ip": 0, "limit_hwid": 0, "enable": True})
         evs = email_events.get(key, [])
         real_ips = sorted({ip for _, ip, _, _ in evs if ip not in detected_tunnel_ips and not is_private_or_loopback(ip)})
@@ -379,6 +448,11 @@ def analyze_sessions(lconn):
             hwid_active = len(recent_devices) if len(recent_devices) > 1 else 0
             detected_users = max(tunnel_est, hwid_active)
             detect_method = "tunnel_hwid" if hwid_active >= tunnel_est and hwid_active > 1 else "tunnel_heuristic"
+        elif now - last_seen.get(key, 0) <= 60:
+            # no access log line, but the panel itself has just seen this client's traffic
+            online = True
+            detected_users = 1
+            detect_method = "xray_online"
         else:
             detected_users = 0
             detect_method = "offline"
@@ -404,6 +478,8 @@ def analyze_sessions(lconn):
             "device_count": len(devices),
             "paused_until": paused_until if is_paused else 0,
             "paused_reason": st_row.get("last_reason", "") if is_paused else "",
+            "strikes": 0 if is_paused else int(st_row.get("strikes") or 0),
+            "whitelisted": key in white,
         }
 
     violations = [
@@ -411,9 +487,25 @@ def analyze_sessions(lconn):
         for r in lconn.execute("SELECT * FROM violation_logs ORDER BY id DESC LIMIT 40").fetchall()
     ]
 
+    rows = list(sessions.values())
+    try:
+        log_kb = int(os.path.getsize(log_path) / 1024) if log_path else 0
+    except OSError:
+        log_kb = 0
     return {
         "ok": True,
         "settings": cfg,
+        "stats": {
+            "total_clients": len(rows),
+            "total_devices": sum(x["device_count"] for x in rows),
+            "online_now": sum(1 for x in rows if x["online"]),
+            "tunneled_now": sum(1 for x in rows if x["is_tunneled"]),
+            "exceeded_now": sum(1 for x in rows if x["exceeded"]),
+            "paused_now": sum(1 for x in rows if x["paused_until"]),
+            "whitelisted_count": sum(1 for x in rows if x["whitelisted"]),
+        },
+        "inbounds_pp": inbounds_pp,
+        "log_size_kb": log_kb,
         "log_path": log_path,
         "log_active": log_active,
         "tunnel_ips": sorted(detected_tunnel_ips),
@@ -466,19 +558,124 @@ def set_client_enable_db(email, enabled):
     return changed
 
 
-def trigger_xray_soft_reload():
+def trigger_xray_soft_reload(from_panel=False):
     """Reload Xray cleanly via panel restart only when a client pause/restore occurred."""
+    if from_panel:
+        # the panel itself is waiting for this answer: restart it a moment after the answer has gone out
+        subprocess.Popen(["sh", "-c", "sleep 1; exec systemctl --no-block reload-or-restart over-panel"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     try:
         subprocess.run(["systemctl", "reload-or-restart", "over-panel"], timeout=20, check=False)
     except Exception:
         pass
 
 
-def cmd_enforce():
+def rotate_access_log(keep=256 * 1024):
+    """Empty the access log in place (Xray keeps it open); its last part stays next to it as <name>.1"""
+    path, active = find_xray_access_log()
+    if not active or not os.path.isfile(path):
+        return False
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - keep))
+            tail = f.read()
+        with open(path + ".1", "wb") as f:
+            f.write(tail)
+        os.truncate(path, 0)
+        return True
+    except OSError:
+        return False
+
+
+def client_enabled(email):
+    return bool(load_panel_clients()[0].get(email.lower(), {}).get("enable", True))
+
+
+def log_event(lconn, email, reason, action, inbound_id=0, limit=0, detected=0):
+    lconn.execute(
+        "INSERT INTO violation_logs(email, inbound_id, limit_ip, detected_users, reason, action, created_at) VALUES(?,?,?,?,?,?,?)",
+        (email, inbound_id, limit, detected, reason, action, int(time.time())),
+    )
+
+
+def cmd_action(act, payload):
+    """Buttons of the tunnel limit window. Every answer is the whole, fresh state of the window."""
+    if act == "enforce_now":
+        done = cmd_enforce(manual=True)
+        if not done.get("ok"):
+            return done
+        lconn = init_limit_db()
+        out = analyze_sessions(lconn)
+        lconn.close()
+        out["actions"] = done.get("actions") or []
+        return out
+    lconn = init_limit_db()
+    try:
+        em = str(payload.get("email") or "").strip()
+        low = em.lower()
+        restart = False
+        if act in ("pause", "unpause", "toggle_whitelist") and low not in load_panel_clients()[0]:
+            return {"ok": False, "error": "client not found"}
+        if act == "pause":
+            cfg = get_settings(lconn)
+            was = client_enabled(low)
+            hold = UNTIL_ADMIN if cfg.get("enforce_mode") == "hard_disable" else int(cfg.get("cooldown_seconds", 300) or 300)
+            restart = set_client_enable_db(em, False)
+            now = int(time.time())
+            lconn.execute(
+                """INSERT INTO client_strikes(email, strikes, last_check, paused_until, inbound_id, prev_enabled, last_reason)
+                   VALUES(?,?,?,?,?,?,?)
+                   ON CONFLICT(email) DO UPDATE SET last_check=excluded.last_check, paused_until=excluded.paused_until,
+                   prev_enabled=excluded.prev_enabled, last_reason=excluded.last_reason""",
+                (low, 0, now, now + hold, 0, 1 if was else 0, "Paused by admin"),
+            )
+            log_event(lconn, em, "Paused by admin", "admin_pause")
+        elif act == "unpause":
+            row = lconn.execute("SELECT * FROM client_strikes WHERE email = ?", (low,)).fetchone()
+            if not row or row["prev_enabled"]:
+                restart = set_client_enable_db(em, True)
+            lconn.execute("UPDATE client_strikes SET strikes = 0, paused_until = 0, last_reason = '' WHERE email = ?", (low,))
+            log_event(lconn, em, "Restored by admin", "admin_restored")
+        elif act == "toggle_whitelist":
+            cur = [str(x) for x in get_settings(lconn).get("whitelist_emails") or []]
+            left = [x for x in cur if x.lower() != low]
+            save_settings(lconn, {"whitelist_emails": left if len(left) != len(cur) else cur + [em]})
+        elif act == "reset_strikes":
+            lconn.execute("UPDATE client_strikes SET strikes = 0 WHERE paused_until = 0")
+        elif act == "clear_logs":
+            lconn.execute("DELETE FROM violation_logs")
+        elif act == "rotate_log":
+            if not rotate_access_log():
+                return {"ok": False, "error": "access log is not active"}
+        else:
+            return {"ok": False, "error": f"unknown action: {act}"}
+        lconn.commit()
+        if restart:
+            trigger_xray_soft_reload(from_panel=True)
+        return analyze_sessions(lconn)
+    finally:
+        lconn.close()
+
+
+def cmd_enforce(manual=False):
     lconn = init_limit_db()
     cfg = get_settings(lconn)
-    if not cfg.get("enabled") or not cfg.get("auto_enforce"):
-        return {"ok": True, "skipped": True}
+    log_path, log_on = find_xray_access_log()
+    try:
+        if log_on and os.path.getsize(log_path) > int(cfg.get("auto_rotate_log_mb", 15) or 15) * 1024 * 1024:
+            rotate_access_log()
+    except OSError:
+        pass
+    if not cfg.get("enabled") or not (cfg.get("auto_enforce") or manual):
+        # paused users still get their connection back on time after the engine is switched off
+        if not lconn.execute("SELECT 1 FROM client_strikes WHERE paused_until > 0 AND paused_until <= ?", (int(time.time()),)).fetchone():
+            lconn.close()
+            return {"ok": True, "skipped": True}
+        cfg = dict(cfg, enforce_mode="off")
+    need = max(1, min(5, int(cfg.get("strikes_required", 2) or 2)))
+    mode = cfg.get("enforce_mode") or "cooldown"
 
     now = int(time.time())
     res = analyze_sessions(lconn)
@@ -504,17 +701,29 @@ def cmd_enforce():
 
     # 2. Check active violations (require 2 consecutive checks so transient bursts never false-trigger)
     cooldown = int(cfg.get("cooldown_seconds", 300) or 300)
+    if mode == "hard_disable":
+        cooldown = UNTIL_ADMIN
     for em, info in sessions.items():
         lim = int(info.get("limit_ip") or 0)
         det = int(info.get("detected_users") or 0)
-        if lim <= 0 or info.get("paused_until", 0) > now:
+        if mode == "off" or lim <= 0 or info.get("paused_until", 0) > now or info.get("whitelisted"):
             continue
         em_low = em.lower()
         row = lconn.execute("SELECT * FROM client_strikes WHERE email = ?", (em_low,)).fetchone()
         if det > lim:
             strikes = (int(row["strikes"]) + 1) if row else 1
             reason = f"Detected {det} users (limit {lim}) via {info.get('detect_method')}"
-            if strikes >= 2:
+            if strikes >= need and mode == "monitor":
+                lconn.execute(
+                    """INSERT INTO client_strikes(email, strikes, last_check, paused_until, inbound_id, prev_enabled, last_reason)
+                       VALUES(?,?,?,?,?,?,?)
+                       ON CONFLICT(email) DO UPDATE SET strikes=excluded.strikes, last_check=excluded.last_check, last_reason=excluded.last_reason""",
+                    (em_low, strikes, now, 0, info.get("inbound_id", 0), 1, reason),
+                )
+                if strikes == need:  # one line per case, not one every 30 seconds
+                    log_event(lconn, em, reason, "alert", info.get("inbound_id", 0), lim, det)
+                    actions.append(f"alert:{em}({det}/{lim})")
+            elif strikes >= need:
                 if set_client_enable_db(em, False):
                     need_reload = True
                 lconn.execute(
@@ -526,7 +735,7 @@ def cmd_enforce():
                 )
                 lconn.execute(
                     "INSERT INTO violation_logs(email, inbound_id, limit_ip, detected_users, reason, action, created_at) VALUES(?,?,?,?,?,?,?)",
-                    (em, info.get("inbound_id", 0), lim, det, reason, f"paused_{cooldown}s", now),
+                    (em, info.get("inbound_id", 0), lim, det, reason, "disabled" if mode == "hard_disable" else f"paused_{cooldown}s", now),
                 )
                 actions.append(f"paused:{em}({det}/{lim})")
             else:
@@ -544,7 +753,7 @@ def cmd_enforce():
     lconn.close()
 
     if need_reload:
-        trigger_xray_soft_reload()
+        trigger_xray_soft_reload(from_panel=manual)
 
     return {"ok": True, "actions": actions}
 
@@ -593,7 +802,8 @@ def cmd_record_sub(payload):
         (email,),
     ).fetchone()[0]
 
-    if cfg.get("enabled") and lim > 0 and cur_count >= lim:
+    vip = email.lower() in {str(x).lower() for x in cfg.get("whitelist_emails") or []}
+    if cfg.get("enabled") and lim > 0 and cur_count >= lim and not vip:
         lconn.execute(
             "INSERT INTO violation_logs(email, inbound_id, limit_ip, detected_users, reason, action, created_at) VALUES(?,?,?,?,?,?,?)",
             (email, cmeta.get("inbound_id", 0), lim, cur_count + 1, f"Extra HWID device ({dev_model or hwid[:10]})", "sub_hwid_blocked", now),
@@ -663,7 +873,7 @@ def cmd_enable_access_log():
         pconn.commit()
     finally:
         pconn.close()
-    trigger_xray_soft_reload()
+    trigger_xray_soft_reload(from_panel=True)
     return {"ok": True, "log_path": log_file}
 
 
@@ -689,7 +899,7 @@ def cmd_toggle_proxy_protocol(payload):
         pconn.commit()
     finally:
         pconn.close()
-    trigger_xray_soft_reload()
+    trigger_xray_soft_reload(from_panel=True)
     return {"ok": True, "inbound_id": inb_id, "acceptProxyProtocol": enable_pp}
 
 
@@ -715,9 +925,14 @@ def main():
     elif action == "enforce":
         out = cmd_enforce()
     elif action == "save-settings":
-        lconn = init_limit_db()
-        out = {"ok": True, "settings": save_settings(lconn, payload)}
-        lconn.close()
+        act = str(payload.get("_action") or "").strip()
+        if act:
+            out = cmd_action(act, payload)
+        else:
+            lconn = init_limit_db()
+            save_settings(lconn, payload)
+            out = analyze_sessions(lconn)
+            lconn.close()
     elif action == "clear-devices":
         out = cmd_clear_devices(payload)
     elif action == "record-sub":

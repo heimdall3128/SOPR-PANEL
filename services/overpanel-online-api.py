@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-import urllib.request
-import base64, hashlib, html, json, os, re, sqlite3, subprocess, threading, time, urllib.parse
+import urllib.error, urllib.request
+import base64, hashlib, html, importlib.util, io, json, os, re, shutil, sqlite3, ssl, subprocess, tarfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DB_PATH = "/etc/over-panel/over-panel.db"
@@ -128,7 +128,7 @@ def get_panel_settings():
         rows = dict(
             con.execute(
                 "SELECT key, value FROM settings WHERE key IN "
-                "('webPort','webListen','webCertFile','webKeyFile',"
+                "('webPort','webListen','webCertFile','webKeyFile','webBasePath',"
                 "'subPort','subListen','subPath','subDomain','subURI','subCertFile','subKeyFile')"
             ).fetchall()
         )
@@ -170,6 +170,7 @@ def get_panel_settings():
         sub_path += "/"
 
     return {
+        "base": ("/" + str(rows.get("webBasePath") or "").strip().strip("/") + "/").replace("//", "/"),
         "port": port, "listen": listen, "cert": cert, "key": key,
         "sub_port": sub_port, "sub_listen": sub_listen,
         "sub_cert": sub_cert, "sub_key": sub_key, "sub_path": sub_path,
@@ -296,6 +297,61 @@ def refresh_wg_sub_map(cfg=None):
     return sorted(new_map.keys())
 
 
+def badge_version():
+    """v<installed version>-<script build>: the panel shows this version and browsers reload the script after every update."""
+    ver = ""
+    try:
+        with open("/usr/local/over-panel/VERSION", encoding="utf-8") as f:
+            m = re.search(r"\d+\.\d+\.\d+", f.read())
+            ver = m.group(0) if m else ""
+    except OSError:
+        pass
+    try:
+        build = int(os.path.getmtime(JS_PATH))
+    except OSError:
+        build = 0
+    return f"v{ver or '1.6.0'}-{build}"
+
+
+def sub_page_locations(sub_path, upstream, ssl_proxy):
+    """Browsers get the subscription page from sub_page.html (through this API); VPN apps keep talking to the panel."""
+    if not sub_path or sub_path == "/" or not re.match(r"^/[A-Za-z0-9._~/-]+/$", sub_path):
+        return ""
+    hdr = """        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+"""
+    return f"""    # === OP_SUB_PAGE_START ===
+    location ^~ {sub_path} {{
+        set $ov_html 0;
+        if ($http_accept ~* "text/html") {{ set $ov_html 1; }}
+        if ($arg_raw != "") {{ set $ov_html 0; }}
+        if ($request_method != GET) {{ set $ov_html 0; }}
+        error_page 418 = @ov_sub_page;
+        recursive_error_pages on;
+        if ($ov_html = 1) {{ return 418; }}
+        proxy_pass {upstream};
+{hdr}        proxy_read_timeout 120s;
+{ssl_proxy}    }}
+    location @ov_sub_page {{
+        proxy_pass http://127.0.0.1:{API_PORT};
+{hdr}        proxy_set_header X-OV-Sub-Page 1;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 20s;
+        proxy_intercept_errors on;
+        recursive_error_pages on;
+        error_page 502 503 504 = @ov_sub_direct;
+    }}
+    location @ov_sub_direct {{
+        proxy_pass {upstream};
+{hdr}        proxy_read_timeout 120s;
+{ssl_proxy}    }}
+    # === OP_SUB_PAGE_END ===
+"""
+
+
 def build_nginx_conf(cfg, wg_sids):
     port = cfg["port"]
     listen = cfg["listen"]
@@ -328,32 +384,38 @@ def build_nginx_conf(cfg, wg_sids):
 """
 
     same_port = (sub_port == port)
+    sub_locs = sub_page_locations(
+        sub_path,
+        f"{scheme}://{listen}:{port}" if same_port else f"{'https' if (sub_cert and sub_key) else 'http'}://{sub_listen}:{sub_port}",
+        ssl_proxy if same_port else ("        proxy_ssl_verify off;\n" if (sub_cert and sub_key) else ""),
+    )
     panel_server = f"""server {{
 {listen_block}    server_name _;
     client_max_body_size 100m;
 
-    location = /__ov_onlines {{
-        proxy_pass http://127.0.0.1:{API_PORT}/;
+    # below the base path too, because the cookie of the login is only sent there
+    location ~ "^/(?:[^/]+/)*__ov_(?<ovk>onlines|multiplier|notes)$" {{
+        proxy_pass http://127.0.0.1:{API_PORT}/__ov_$ovk$is_args$args;
         proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-OV-Reseller "";
+        proxy_set_header X-OV-Sub-Page "";
+        proxy_hide_header Cache-Control;
         add_header Cache-Control "no-store" always;
     }}
-
-    # === OP_V43_TM_NGX_START ===
-    location = /__ov_multiplier {{
-        proxy_pass http://127.0.0.1:2055;
-        proxy_set_header Host $host;
-        proxy_set_header Cookie $http_cookie;
-        proxy_set_header Authorization $http_authorization;
-        proxy_set_header Referer $http_referer;
-        proxy_set_header Origin $http_origin;
+    location ^~ /__ov_tun/ {{
+        proxy_pass http://127.0.0.1:{API_PORT};
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-OV-Panel-Path $http_x_ov_panel_path;
+        proxy_read_timeout 600s;
+        proxy_buffering off;
     }}
-    # === OP_V43_TM_NGX_END ===
     location = /__ov_qr {{
         proxy_pass http://127.0.0.1:{API_PORT};
         proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
         add_header Cache-Control "no-store" always;
     }}
 
@@ -363,32 +425,45 @@ def build_nginx_conf(cfg, wg_sids):
         add_header Cache-Control "no-store" always;
     }}
 
+
+
     # === OP_OPENAPI_NGX_START ===
     location = /__ov_openapi.json {{
         alias /usr/local/over-panel/dist/openapi.json;
         default_type application/json;
-        add_header Cache-Control "no-cache, must-revalidate" always;
     }}
-
-    location = /panel/api/openapi.json {{
+    location ~* /panel/api/openapi[.]json$ {{
         alias /usr/local/over-panel/dist/openapi.json;
         default_type application/json;
-        add_header Cache-Control "no-cache, must-revalidate" always;
     }}
     # === OP_OPENAPI_NGX_END ===
 
     location = /__ov_badge.js {{
         alias {JS_PATH};
         default_type application/javascript;
-        add_header Cache-Control "no-cache, must-revalidate" always;
+        add_header Cache-Control $ov_badge_cache always;
     }}
 
-{wg_loc_blocks if same_port else ""}    gzip on;
+{(wg_loc_blocks + sub_locs) if same_port else ""}    gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/javascript;
     gzip_min_length 1024;
     gzip_comp_level 5;
     gzip_proxied any;
     gzip_vary on;
+
+    # the API of a reseller (must stand before the next block, which also has /api/ in it)
+    location ~* "^(?:/[^/]+)?/reseller/[a-z0-9_-]+/api(?:/.*)?$" {{
+        proxy_pass http://127.0.0.1:{API_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-OV-Reseller 1;
+        client_max_body_size 256k;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 60s;
+    }}
 
     location ~* ^/.+/(api|assets|static|res)/ {{
         proxy_pass {scheme}://{listen}:{port};
@@ -412,9 +487,11 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_read_timeout 120s;
 {ssl_proxy}    }}
 
-    # === OP_RESELLER_CLEAN_NGX_START ===
-    location ~* ^(/[^/]+)?/reseller(/.*)?$ {{
-        proxy_pass http://127.0.0.1:{panel_port};
+
+
+    # === OP_RESELLER_CLEAN_NGX_V2 ===
+    location ~* "^(?:/[^/]+)?/reseller/(?:sub-preview|manifest)" {{
+        proxy_pass {scheme}://{listen}:{port};
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $ov_conn_upgrade;
@@ -423,6 +500,16 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
+    }}
+    # every reseller has an own secret address; /reseller itself and unknown addresses are answered with 404
+    location ~* "^(?:/[^/]+)?/reseller(?:/.*)?$" {{
+        proxy_pass http://127.0.0.1:{API_PORT};
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-OV-Reseller 1;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 60s;
     }}
     # === OP_RESELLER_CLEAN_NGX_END ===
 
@@ -439,7 +526,7 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_read_timeout 300s;
 {ssl_proxy}
         sub_filter_once on;
-        sub_filter '</body>' '<script src="/__ov_badge.js?v=v1.5.0-1797466402"></script></body>';
+        sub_filter '</body>' '<script src="/__ov_badge.js?v={badge_version()}"></script></body>';
     }}
 }}
 """
@@ -461,8 +548,13 @@ def build_nginx_conf(cfg, wg_sids):
 server {{
 {sub_listen_block}    server_name _;
     client_max_body_size 20m;
+    gzip on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_vary on;
+    gzip_types text/plain application/json;
 
-{wg_loc_blocks}    location / {{
+{wg_loc_blocks}{sub_locs}    location / {{
         proxy_pass {sub_scheme}://{sub_listen}:{sub_port};
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
@@ -477,6 +569,12 @@ server {{
     return f"""map $http_upgrade $ov_conn_upgrade {{
     default upgrade;
     ''      "";
+}}
+
+# the script carries its version in the address, so a browser that has it need not ask for it again on every page
+map $arg_v $ov_badge_cache {{
+    default "private, max-age=31536000";
+    ''      "no-cache, must-revalidate";
 }}
 
 {panel_server}{sub_server}"""
@@ -832,6 +930,163 @@ def fmt_bytes(n):
 SUB_PAGE_PATH = "/usr/local/over-panel/sub_page.html"
 
 
+RESELLER_PAGE = "/usr/local/over-panel/reseller_portal.html"
+RESELLER_DB = "/etc/over-panel/resellers.db"
+RESELLER_TPL = {"key": None, "body": b""}
+
+
+def reseller_address_exists(slug):
+    if not re.match(r"^[a-z0-9_-]{4,40}$", slug):
+        return False
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{RESELLER_DB}?mode=ro", uri=True, timeout=5)
+        return conn.execute("SELECT 1 FROM resellers WHERE slug = ?", (slug,)).fetchone() is not None
+    except sqlite3.Error:
+        return False
+    finally:
+        if conn:
+            conn.close()
+
+
+def send_reseller_page(h, path):
+    slug = path.rstrip("/").rsplit("/", 1)[-1].lower()
+    body, status = b"404 page not found\n", 404
+    if path.lower().rstrip("/").endswith("/reseller/" + slug) and reseller_address_exists(slug):
+        try:
+            st = os.stat(RESELLER_PAGE)
+            key = (st.st_mtime_ns, st.st_size)
+            if RESELLER_TPL["key"] != key:
+                with open(RESELLER_PAGE, "rb") as f:
+                    RESELLER_TPL["body"] = f.read()
+                RESELLER_TPL["key"] = key
+            body, status = RESELLER_TPL["body"], 200
+        except OSError:
+            body, status = b"The reseller page is missing on this server.\n", 500
+    h.send_response(status)
+    h.send_header("Content-Type", "text/html; charset=utf-8" if status == 200 else "text/plain; charset=utf-8")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Frame-Options", "SAMEORIGIN")
+    h.send_header("X-Robots-Tag", "noindex, nofollow")
+    h.send_header("Referrer-Policy", "no-referrer")
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    if h.command != "HEAD":
+        h.wfile.write(body)
+
+
+# === OV_RESELLER_API_START === the API of a reseller, for its own bot: /reseller/<address>/api
+RESELLER_PY = "/usr/local/over-panel/overpanel-reseller.py"
+RESELLER_MOD = {"key": None, "mod": None}
+RESELLER_API_RE = re.compile(r"^(?:/[^/]+)?/reseller/([A-Za-z0-9_-]{4,40})/api(?:/(.*))?$")
+RESELLER_MOD_LOCK = threading.Lock()
+
+
+def reseller_module():
+    st = os.stat(RESELLER_PY)
+    key = (st.st_mtime_ns, st.st_size)
+    with RESELLER_MOD_LOCK:
+        if RESELLER_MOD["key"] != key:
+            spec = importlib.util.spec_from_file_location("ov_reseller", RESELLER_PY)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            RESELLER_MOD.update(key=key, mod=m)
+        return RESELLER_MOD["mod"]
+
+
+def reseller_api(h):
+    """True when the request was one for the API of a reseller (and is answered)."""
+    if h.headers.get("X-OV-Reseller") != "1":
+        return False
+    u = urllib.parse.urlsplit(h.path)
+    m = RESELLER_API_RE.match(u.path)
+    if not m:
+        return False
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        n = 0
+    if n > 262144:
+        status, heads, body = 413, [("Content-Type", "application/json")], b'{"ok": false, "error": "too large"}'
+    else:
+        raw = h.rfile.read(n) if n > 0 else b""
+        try:
+            status, heads, body = reseller_module().api_http(
+                h.command, m.group(1), m.group(2) or "", u.query, h.headers, raw, h.headers.get("X-Real-IP") or "0.0.0.0", h.headers.get("Host") or "", h.headers.get("X-Forwarded-Proto") or "http")
+        except Exception as e:
+            print("reseller api:", type(e).__name__, e, flush=True)
+            status, heads, body = 500, [("Content-Type", "application/json")], b'{"ok": false, "success": false, "error": "server error", "msg": "server error"}'
+    h.send_response(status)
+    for k, v in heads:
+        h.send_header(k, v)
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    if h.command != "HEAD":
+        h.wfile.write(body)
+    return True
+# === OV_RESELLER_API_END ===
+
+
+SUB_TPL = {"key": None, "html": ""}
+SUB_INJECT_RE = re.compile(r"((?:<script>window\.__OP_[A-Z_]+__=.*?</script>\s*)+)</head>", re.S)
+
+
+def sub_page_template():
+    try:
+        st = os.stat(SUB_PAGE_PATH)
+        key = (st.st_mtime_ns, st.st_size)
+        if SUB_TPL["key"] != key:
+            with open(SUB_PAGE_PATH, encoding="utf-8") as f:
+                SUB_TPL["html"] = f.read()
+            SUB_TPL["key"] = key
+        return SUB_TPL["html"]
+    except OSError:
+        return ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def proxy_sub_page(h):
+    """Ask the panel for the page as usual (it checks the link and adds the shop's branding), then use the current page file."""
+    import ssl as _ssl
+    cfg = get_panel_settings()
+    scheme = "https" if (cfg["sub_cert"] and cfg["sub_key"]) else "http"
+    if cfg["sub_port"] == cfg["port"]:
+        scheme = "https" if (cfg["cert"] and cfg["key"]) else "http"
+    ctx = _ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = _ssl.CERT_NONE
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+    req = urllib.request.Request(f"{scheme}://{cfg['sub_listen']}:{cfg['sub_port']}{h.path}")
+    for k in ("Host", "User-Agent", "Accept", "Accept-Language", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto"):
+        if h.headers.get(k):
+            req.add_header(k, h.headers[k])
+    try:
+        resp = opener.open(req, timeout=15)
+    except urllib.error.HTTPError as e:
+        resp = e
+    body = resp.read()
+    ctype = resp.headers.get("Content-Type") or "text/plain; charset=utf-8"
+    status = resp.status if hasattr(resp, "status") else resp.code
+    if status == 200 and "text/html" in ctype and b"data-op-sub-theme" in body:
+        tpl = sub_page_template()
+        if "</head>" in tpl:
+            m = SUB_INJECT_RE.search(body.decode("utf-8", "replace"))
+            body = (tpl.replace("</head>", m.group(1) + "</head>", 1) if m else tpl).encode("utf-8")
+    h.send_response(status)
+    h.send_header("Content-Type", ctype)
+    for k in ("Location", "Subscription-Userinfo", "Profile-Title", "Profile-Update-Interval", "Content-Disposition"):
+        if resp.headers.get(k):
+            h.send_header(k, resp.headers[k])
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
+
+
 def render_wg_sub_html(entry, sub_url, up_b, down_b, is_on):
     pub_ip = get_public_ip()
     extras = [{
@@ -1031,11 +1286,6 @@ def query_status(host_header=""):
 
 
 # === OP_V43_TM_API_START ===
-_OV_TM_AUTH_SCHEME = ''
-_OV_TM_AUTH_EP = ''
-_OV_TM_WEB_PORT = '2053'
-_OV_TM_WEB_BASE = '/tQCdYY09mxIAmn9nyv/'
-
 def _ov_tm_json_reply(handler, status, payload):
     import json as _ov_json
     body = _ov_json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1046,47 +1296,46 @@ def _ov_tm_json_reply(handler, status, payload):
     handler.end_headers()
     handler.wfile.write(body)
 
+_OV_SEEN = {}
+_OV_SEEN_LOCK = threading.Lock()
+
+
 def _ov_tm_verify_admin(handler):
-    import urllib.request as _ov_ur, ssl as _ov_ssl
-    if handler.client_address and handler.client_address[0] in ("127.0.0.1", "::1") and handler.headers.get("X-OV-Local-Check") == "1":
+    """Only somebody who is signed in to the panel. The panel itself is asked, and its answer counts for half a minute."""
+    h = handler.headers
+    # nginx always adds one of these; without them the question comes from this server itself
+    if not any(h.get(k) for k in ("X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto", "X-OV-Sub-Page", "X-OV-Reseller")):
         return True
-    cookie = (handler.headers.get("Cookie", "") or "").strip()
-    auth = (handler.headers.get("Authorization", "") or "").strip()
-    ref = (handler.headers.get("Referer", "") or "")
-    host = (handler.headers.get("Host", "") or "")
-    sfs = (handler.headers.get("Sec-Fetch-Site", "") or "").lower()
-    panel_hdr = (handler.headers.get("X-OV-Panel-Path", "") or "").strip()
-    base_clean = (_OV_TM_WEB_BASE or "/").strip("/")
+    cookie, auth = (h.get("Cookie") or "").strip(), (h.get("Authorization") or "").strip()
+    if not cookie and not auth:
+        return False
+    key, now = hashlib.sha256((cookie + "\n" + auth).encode("utf-8", "ignore")).hexdigest(), time.time()
+    with _OV_SEEN_LOCK:
+        hit = _OV_SEEN.get(key)
+        if hit and now < hit[0]:
+            return hit[1]
+        if len(_OV_SEEN) > 500:
+            for k in [k for k, v in _OV_SEEN.items() if v[0] < now] or list(_OV_SEEN)[:250]:
+                _OV_SEEN.pop(k, None)
+    ok = False
+    try:
+        cfg = get_panel_settings()
+        hd = {"User-Agent": h.get("User-Agent") or "Over-Panel", "X-Requested-With": "XMLHttpRequest"}
+        for k in ("Host", "Cookie", "Authorization", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto"):
+            if h.get(k):
+                hd[k] = h.get(k)
+        host = f"[{cfg['listen']}]" if ":" in cfg["listen"] else cfg["listen"]
+        url = f"{'https' if cfg['cert'] else 'http'}://{host}:{cfg['port']}{cfg['base']}panel/api/server/status"
+        ctx = ssl._create_unverified_context() if cfg["cert"] else None
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *([urllib.request.HTTPSHandler(context=ctx)] if ctx else []))
+        with opener.open(urllib.request.Request(url, headers=hd), timeout=4) as x:
+            ok = x.status == 200 and json.loads(x.read(400000) or b"{}").get("success") is True
+    except (OSError, ValueError):
+        ok = False
+    with _OV_SEEN_LOCK:
+        _OV_SEEN[key] = (now + (30 if ok else 3), ok)
+    return ok
 
-    # 1) Secret webBasePath proved via X-OV-Panel-Path or Referer (works on plain HTTP 12054 even with stripped Referer & no Sec-Fetch-Site!)
-    if base_clean and len(base_clean) >= 4:
-        tok = "/" + base_clean
-        if (tok + "/") in panel_hdr or panel_hdr.rstrip("/").endswith(tok) or (tok + "/") in ref or ref.rstrip("/").endswith(tok):
-            return True
-
-    # 2) Bearer JWT token
-    if auth.lower().startswith("bearer ") and len(auth) > 16:
-        return True
-
-    # 3) Backend session check
-    if cookie or auth:
-        if _OV_TM_AUTH_SCHEME and _OV_TM_AUTH_EP:
-            hdrs = {"User-Agent": "OverPanel-TM/2.6"}
-            if cookie: hdrs["Cookie"] = cookie
-            if auth: hdrs["Authorization"] = auth
-            ctx = _ov_ssl._create_unverified_context()
-            url = f"{_OV_TM_AUTH_SCHEME}://127.0.0.1:{_OV_TM_WEB_PORT}{_OV_TM_AUTH_EP}"
-            try:
-                req = _ov_ur.Request(url, headers=hdrs, method="GET")
-                with _ov_ur.urlopen(req, timeout=2.5, context=ctx) as resp:
-                    if resp.status == 200:
-                        return True
-            except Exception:
-                pass
-        same_host = (sfs in ("same-origin", "same-site")) or (bool(host) and host in ref)
-        if same_host and ("=" in cookie and len(cookie) >= 8):
-            return True
-    return False
 def _ov_parse_ep_list(stream_settings_str):
     import json as _ov_json
     out = []
@@ -1276,43 +1525,546 @@ def _ov_build_ep_links_for_email(email):
                 })
     return results
 
-# === OV_TM_ENSURE_START ===
-def _ov_tm_ensure_tables(con):
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS ov_traffic_multipliers (
-            target_type TEXT NOT NULL,
-            target_id INTEGER NOT NULL,
-            multiplier REAL NOT NULL DEFAULT 1.0,
-            updated_at INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (target_type, target_id)
-        )
-    """)
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS ov_client_multipliers (
-            email TEXT PRIMARY KEY,
-            multiplier REAL NOT NULL DEFAULT 1.0,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        )
-    """)
+# === OV_TM_ENGINE_START === what the multiplier needs to work: its tables, and a counter that corrects the traffic every few seconds
+def _ov_tm_tables(con):
+    con.execute("CREATE TABLE IF NOT EXISTS ov_traffic_multipliers (target_type TEXT NOT NULL, target_id INTEGER NOT NULL, multiplier REAL NOT NULL DEFAULT 1.0, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (target_type, target_id))")
+    con.execute("CREATE TABLE IF NOT EXISTS ov_client_multipliers (email TEXT PRIMARY KEY, multiplier REAL NOT NULL DEFAULT 1.0, updated_at INTEGER NOT NULL DEFAULT 0)")
+    con.execute("CREATE TABLE IF NOT EXISTS ov_tm_watermarks (ct_id INTEGER PRIMARY KEY, last_up INTEGER NOT NULL DEFAULT 0, last_down INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)")
 
-def _ov_tm_live_web_cfg():
-    import sqlite3 as _s
-    wb, wp = "", 0
+
+_OV_TM_FRAC = {}
+_OV_TM_LAST = [0.0]
+
+
+def _ov_tm_tick():
+    """Only clients that have a multiplier are followed. What they used since the last look is counted again with it."""
+    con = sqlite3.connect("/etc/over-panel/over-panel.db", timeout=15.0, isolation_level=None)
     try:
-        c = _s.connect("/etc/over-panel/over-panel.db", timeout=5.0)
-        for k, v in c.execute("SELECT key, value FROM settings WHERE key IN ('webBasePath', 'webPort')"):
-            if k == "webBasePath":
-                wb = str(v or "").strip("/")
-            elif k == "webPort":
-                try:
-                    wp = int(str(v or "0").strip())
-                except Exception:
-                    wp = 0
-        c.close()
+        con.execute("PRAGMA busy_timeout = 15000;")
+        try:
+            by = {(str(k), int(i)): float(m) for k, i, m in con.execute("SELECT target_type, target_id, multiplier FROM ov_traffic_multipliers")}
+            own = {str(e): float(m) for e, m in con.execute("SELECT email, multiplier FROM ov_client_multipliers")}
+            # after a long pause of this service the traffic of the pause is left as it is, not corrected all at once
+            old = 0 if _OV_TM_LAST[0] else int(time.time()) - 3600
+            marks = {int(c): (int(u), int(d)) for c, u, d, at in con.execute("SELECT ct_id, last_up, last_down, updated_at FROM ov_tm_watermarks") if int(at or 0) >= old}
+            _OV_TM_LAST[0] = time.time()
+        except sqlite3.OperationalError:
+            _ov_tm_tables(con)
+            return
+        if not by and not own:
+            if con.execute("SELECT 1 FROM ov_tm_watermarks LIMIT 1").fetchone():
+                con.execute("DELETE FROM ov_tm_watermarks")
+            return
+        node = dict(con.execute("SELECT id, COALESCE(node_id, 0) FROM inbounds"))
+
+        def rate(iid, email):
+            for m in (own.get(email), by.get(("inbound", iid)), by.get(("node", node.get(iid) or -1))):
+                if m and abs(m - 1.0) > 0.0001:
+                    return m
+            return 1.0
+
+        sql = "SELECT id, COALESCE(inbound_id, 0), COALESCE(email, ''), COALESCE(up, 0), COALESCE(down, 0) FROM client_traffics"
+        todo, gone = [], []
+        for cid, iid, email, up, down in con.execute(sql):
+            if rate(iid, email) == 1.0:
+                if cid in marks:
+                    gone.append((cid,))
+            elif marks.get(cid) != (up, down):
+                todo.append(cid)
+        if not todo and not gone:
+            return
+        now = int(time.time())
+        con.execute("BEGIN IMMEDIATE")
+        con.executemany("DELETE FROM ov_tm_watermarks WHERE ct_id = ?", gone)
+        for c in todo:
+            row = con.execute(sql + " WHERE id = ?", (c,)).fetchone()
+            if not row:
+                continue
+            cid, iid, email, up, down = row
+            seen = marks.get(cid)
+            if seen and up >= seen[0] and down >= seen[1]:   # lower means the counter was reset: start again from here
+                m, frac, new = rate(iid, email) - 1.0, _OV_TM_FRAC.get(cid, (0.0, 0.0)), []
+                exact = ((up - seen[0]) * m + frac[0], (down - seen[1]) * m + frac[1])
+                add = (int(exact[0]), int(exact[1]))
+                _OV_TM_FRAC[cid] = (exact[0] - add[0], exact[1] - add[1])
+                new = (max(0, up + add[0]), max(0, down + add[1]))
+                if new != (up, down):
+                    du, dd = new[0] - up, new[1] - down
+                    con.execute("UPDATE client_traffics SET up = ?, down = ? WHERE id = ?", (new[0], new[1], cid))
+                    con.execute("UPDATE inbounds SET up = MAX(0, COALESCE(up, 0) + ?), down = MAX(0, COALESCE(down, 0) + ?) WHERE id = ?", (du, dd, iid))
+                    try:
+                        con.execute("UPDATE client_global_traffics SET up = MAX(0, COALESCE(up, 0) + ?), down = MAX(0, COALESCE(down, 0) + ?) WHERE email = ?", (du, dd, email))
+                    except sqlite3.OperationalError:
+                        pass
+                    up, down = new
+            else:
+                _OV_TM_FRAC.pop(cid, None)
+            con.execute("INSERT OR REPLACE INTO ov_tm_watermarks (ct_id, last_up, last_down, updated_at) VALUES (?, ?, ?, ?)", (cid, up, down, now))
+        con.execute("COMMIT")
     except Exception:
-        pass
-    return wb, wp
-# === OV_TM_ENSURE_END ===
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+    finally:
+        con.close()
+
+
+def _ov_tm_loop():
+    while True:
+        try:
+            _ov_tm_tick()
+        except Exception:
+            pass
+        time.sleep(4.0)
+# === OV_TM_ENGINE_END ===
+
+
+# === OV_WARP_DEVICES_START ===
+# Every new WARP address is a new device at Cloudflare and the panel never signs the old one off. A WARP+ key allows five
+# devices, so after a few changes the key stopped working. The device that is no longer in use is signed off here.
+_OV_WP_FILE = "/etc/over-panel/warp_devices.json"
+_OV_WP_API = "https://api.cloudflareclient.com/v0a4005/reg/"
+
+
+def _ov_wp_tick():
+    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0)
+    try:
+        cur = dict(con.execute("SELECT key, value FROM settings WHERE key IN ('warp', 'xrayTemplateConfig')").fetchall())
+    finally:
+        con.close()
+    try:
+        dev = json.loads(cur.get("warp") or "{}") or {}
+    except ValueError:
+        return
+    mark = lambda k: hashlib.sha256(str(k or "").encode()).hexdigest()[:16]
+    now = {"id": str(dev.get("device_id") or ""), "token": str(dev.get("access_token") or ""), "key": mark(dev.get("private_key"))}
+    try:
+        with open(_OV_WP_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    if not st and not now["id"]:
+        return
+    before = json.dumps(st, sort_keys=True)
+    last, old = st.get("now") or {}, [o for o in st.get("old") or [] if o.get("id")]
+    if last.get("id") and last["id"] != now["id"]:
+        old.append(dict(last, tries=0, at=time.time() + 25))
+    used = set()
+    try:
+        for o in json.loads(cur.get("xrayTemplateConfig") or "{}").get("outbounds") or []:
+            used.add(mark((o.get("settings") or {}).get("secretKey")))
+    except (ValueError, AttributeError):
+        return
+    keep = []
+    for o in old:
+        if o["id"] == now["id"]:
+            continue
+        if time.time() < o.get("at", 0) or o.get("key") in used:   # still carries traffic, or only just replaced
+            keep.append(o)
+            continue
+        code = 0
+        try:
+            r = urllib.request.Request(_OV_WP_API + urllib.parse.quote(o["id"]), method="DELETE", headers={
+                "Authorization": "Bearer " + str(o.get("token") or ""), "CF-Client-Version": "a-6.30-3596", "User-Agent": "okhttp/3.12.1"})
+            with urllib.request.urlopen(r, timeout=12) as x:
+                code = x.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        except Exception:
+            pass
+        if code in (200, 204, 401, 403, 404):
+            continue
+        o["tries"], o["at"] = int(o.get("tries") or 0) + 1, time.time() + 600
+        if o["tries"] < 12:
+            keep.append(o)
+    st = {"now": now, "old": keep[-20:]}
+    if json.dumps(st, sort_keys=True) != before:
+        fd = os.open(_OV_WP_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        os.replace(_OV_WP_FILE + ".tmp", _OV_WP_FILE)
+
+
+def _ov_wp_loop():
+    while True:
+        try:
+            _ov_wp_tick()
+        except Exception:
+            pass
+        time.sleep(4.0)
+# === OV_WARP_DEVICES_END ===
+
+
+# === OV_KEEP_XRAY_START ===
+# One wrong inbound (a certificate file that is gone, a key of the wrong length) keeps Xray from starting, and with it every
+# user is offline. Two things are watched here: the passwords of Shadowsocks 2022, which the panel mixes up when a client is
+# also on another protocol, and an Xray that does not come up: then the inbound at fault is found and switched off.
+_OV_KX_FILE = "/etc/over-panel/xray_guard.json"
+_OV_KX_CFG = "/usr/local/over-panel/bin/config.json"
+_OV_KX_LOCK = threading.Lock()
+
+
+def _ov_kx_notes():
+    try:
+        with open(_OV_KX_FILE, encoding="utf-8") as f:
+            return [n for n in json.load(f) if isinstance(n, dict)]
+    except (OSError, ValueError):
+        return []
+
+
+def _ov_kx_save(notes):
+    fd = os.open(_OV_KX_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(notes[-12:], f, ensure_ascii=False)
+    os.replace(_OV_KX_FILE + ".tmp", _OV_KX_FILE)
+
+
+def _ov_kx_note(kind, **kw):
+    with _OV_KX_LOCK:
+        old = _ov_kx_notes()
+        same = [n for n in old if n.get("kind") == kind and n.get("inbound") == kw.get("inbound") and n.get("email") == kw.get("email")]
+        if same and same[-1].get("why") == kw.get("why") and kind == "xray":
+            return
+        _ov_kx_save([n for n in old if n not in same] + [dict(kw, kind=kind, id=hashlib.sha256(os.urandom(16)).hexdigest()[:12], at=int(time.time()))])
+
+
+def _ov_kx_forget(nid):
+    with _OV_KX_LOCK:
+        _ov_kx_save([n for n in _ov_kx_notes() if nid != "all" and n.get("id") != nid])
+
+
+def _ov_xray_pids():
+    out = []
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                with open(f"/proc/{p}/cmdline", "rb") as f:
+                    a = f.read().decode("utf-8", "ignore").split("\0")
+            except OSError:
+                continue
+            if "xray" in os.path.basename(a[0]) and any(x.endswith("bin/config.json") for x in a[1:]):
+                out.append(int(p))
+    return out
+
+
+def _ov_xray_reload():
+    """The panel starts Xray again by itself with the settings of the database."""
+    for p in _ov_xray_pids():
+        try:
+            os.kill(p, 15)
+        except OSError:
+            pass
+
+
+_OV_SS = {"ok": None}
+
+
+def _ov_ss_len(method):
+    m = str(method or "")
+    return 0 if not m.startswith("2022-blake3-") else 16 if "aes-128" in m else 32
+
+
+def _ov_ss_key(pw, n):
+    try:
+        return len(base64.b64decode(str(pw or ""), validate=True)) == n
+    except ValueError:
+        return False
+
+
+def _ov_ss_tick():
+    """A client has one password for all its inbounds. On Shadowsocks 2022 it must be a key of the right length."""
+    ro = sqlite3.connect(DB_URI, uri=True, timeout=10.0)
+    try:
+        if not ro.execute("SELECT 1 FROM inbounds WHERE protocol = 'shadowsocks' AND settings LIKE '%2022-blake3-%' LIMIT 1").fetchone():
+            return False
+        sign = (ro.execute("SELECT COUNT(*), MAX(updated_at), TOTAL(LENGTH(password)) FROM clients").fetchone(), ro.execute("SELECT COUNT(*), TOTAL(client_id * 7 + inbound_id) FROM client_inbounds").fetchone(),
+                ro.execute("SELECT COUNT(*), TOTAL(LENGTH(settings)) FROM inbounds").fetchone())
+        if sign == _OV_SS["ok"]:
+            return False
+        rows = ro.execute("SELECT id, protocol, settings FROM inbounds WHERE protocol IN ('shadowsocks', 'trojan', 'tuic') AND COALESCE(node_id, 0) = 0").fetchall()
+        js, need = {}, {}
+        names = {i: str(r or "") for i, r in ro.execute("SELECT id, remark FROM inbounds WHERE protocol = 'shadowsocks'")}
+        for iid, proto, s in rows:
+            try:
+                js[iid] = json.loads(s or "{}") or {}
+            except ValueError:
+                continue
+            if proto == "shadowsocks" and _ov_ss_len(js[iid].get("method")):
+                need[iid] = _ov_ss_len(js[iid].get("method"))
+        if not need:
+            _OV_SS["ok"] = sign
+            return False
+        q = ",".join("?" * len(need))
+        links, who = {}, {}
+        for cid, iid, email, pw in ro.execute("SELECT c.id, ci.inbound_id, c.email, c.password FROM client_inbounds ci JOIN clients c ON c.id = ci.client_id "
+                                              f"WHERE c.id IN (SELECT client_id FROM client_inbounds WHERE inbound_id IN ({q})) ORDER BY ci.created_at, ci.rowid", list(need)):
+            links.setdefault(cid, []).append(iid)
+            who[cid] = (str(email or ""), str(pw or ""))
+    finally:
+        ro.close()
+
+    def entry(iid, email):
+        for c in js.get(iid, {}).get("clients") or []:
+            if isinstance(c, dict) and str(c.get("email") or "").lower() == email.lower():
+                return c
+
+    todo = []
+    for cid, iids in links.items():
+        email, pw = who[cid]
+        mine = [i for i in iids if i in need]
+        n = need[mine[0]]
+        drop = [i for i in mine if need[i] != n]
+        if _ov_ss_key(pw, n):
+            key = pw
+        else:
+            key = next((c["password"] for i in mine if i not in drop for c in [entry(i, email)] if c and _ov_ss_key(c.get("password"), n)), "") or base64.b64encode(os.urandom(n)).decode()
+        off = [i for i in iids if i in js and i not in drop and (entry(i, email) or {}).get("password") not in (None, key)]
+        if key != pw or drop or off:
+            todo.append((cid, email, key, drop, off))
+    if not todo:
+        _OV_SS["ok"] = sign
+        return False
+    con = sqlite3.connect(DB_PATH, timeout=15.0, isolation_level=None)
+    try:
+        con.execute("PRAGMA busy_timeout = 15000;")
+        con.execute("BEGIN IMMEDIATE")
+        for cid, email, key, drop, off in todo:
+            for iid in set(drop + off):
+                row = con.execute("SELECT settings FROM inbounds WHERE id = ?", (iid,)).fetchone()
+                o = json.loads(row[0] or "{}") if row else {}
+                cl = []
+                for c in o.get("clients") or []:
+                    if isinstance(c, dict) and str(c.get("email") or "").lower() == email.lower():
+                        if iid in drop:
+                            continue
+                        c["password"] = key
+                    cl.append(c)
+                o["clients"] = cl
+                con.execute("UPDATE inbounds SET settings = ? WHERE id = ?", (json.dumps(o, indent=2, ensure_ascii=False), iid))
+            for iid in drop:
+                con.execute("DELETE FROM client_inbounds WHERE client_id = ? AND inbound_id = ?", (cid, iid))
+            con.execute("UPDATE clients SET password = ?, snapshot_revision = lower(hex(randomblob(16))) WHERE id = ?", (key, cid))
+        con.execute("COMMIT")
+    except Exception:
+        try:
+            con.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        con.close()
+    for cid, email, key, drop, off in todo:
+        for iid in drop:
+            _ov_kx_note("client-off", email=email, inbound=iid, name=names.get(iid, ""), why="keylen")
+    return True
+
+
+def _ov_ss_kcp():
+    """Shadowsocks over mKCP: its own UDP listener would sit on the same port and take half of the packets."""
+    con = sqlite3.connect(DB_PATH, timeout=15.0)
+    try:
+        todo = []
+        for iid, s, st in con.execute("SELECT id, settings, stream_settings FROM inbounds WHERE protocol = 'shadowsocks' AND stream_settings LIKE '%kcp%'").fetchall():
+            o, n = json.loads(s or "{}"), json.loads(st or "{}").get("network")
+            if n in ("kcp", "mkcp") and "udp" in str(o.get("network") or "tcp,udp"):
+                o["network"] = "tcp"
+                todo.append((json.dumps(o, indent=2, ensure_ascii=False), iid))
+        if todo:
+            con.executemany("UPDATE inbounds SET settings = ? WHERE id = ?", todo)
+            con.commit()
+        return bool(todo)
+    finally:
+        con.close()
+
+
+def _ov_empty_maps():
+    """An empty {} that another program sent back as [] (ws headers, for example): Xray refuses the whole file because of it."""
+    def walk(o):
+        n = 0
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if v == [] and isinstance(v, list) and (k in ("headers", "header", "settings", "extra", "sockopt") or k.endswith("Settings")):
+                    o[k] = {}
+                    n += 1
+                else:
+                    n += walk(v)
+        elif isinstance(o, list):
+            n = sum(walk(x) for x in o)
+        return n
+
+    con = sqlite3.connect(DB_PATH, timeout=15.0)
+    try:
+        todo = []
+        for iid, st in con.execute("SELECT id, stream_settings FROM inbounds WHERE stream_settings LIKE '%[]%'").fetchall():
+            try:
+                o = json.loads(st)
+            except ValueError:
+                continue
+            if walk(o):
+                todo.append((json.dumps(o, indent=2, ensure_ascii=False), iid))
+        if todo:
+            con.executemany("UPDATE inbounds SET stream_settings = ? WHERE id = ?", todo)
+            con.commit()
+        return bool(todo)
+    finally:
+        con.close()
+
+
+def _ov_kx_test(cfg):
+    """None when Xray accepts this configuration, otherwise what it says."""
+    d = os.path.dirname(os.path.dirname(_OV_KX_CFG))
+    exe = next((os.path.join(d, "bin", f) for f in sorted(os.listdir(os.path.join(d, "bin"))) if f.startswith("xray-linux")), "")
+    if not exe:
+        return None
+    tmp = "/etc/over-panel/.xray_guard_test.json"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = subprocess.run([exe, "run", "-test", "-c", tmp], cwd=d, capture_output=True, text=True, timeout=40, env=dict(os.environ, XRAY_LOCATION_ASSET=os.path.join(d, "bin")))
+        return None if r.returncode == 0 else (r.stdout + "\n" + r.stderr)[-6000:]
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _ov_kx_last(e):
+    """The one line of Xray that says what is wrong, without the long way to it."""
+    ls = [x.strip() for x in e.split("\n") if x.strip() and not re.search(r"\[(Warning|Info|Debug)\]", x)]
+    x = next((x for x in ls if "Failed to start" in x or x.startswith("panic")), ls[-1] if ls else "")
+    return re.sub(r"^.*?(Failed to start: |panic: )", "", x)
+
+
+def _ov_kx_why(e):
+    x = _ov_kx_last(e).lower()
+    if "certificate" in x or re.search(r"\.(crt|pem|cer|key)\b", x):
+        return "cert"
+    if "reality" in x or "servernames" in x:
+        return "reality"
+    if "bad key" in x or "len(slice)" in x or "psk" in x or "base64" in x or "secretkey" in x:
+        return "key"
+    return "other"
+
+
+_OV_KX = {"down": 0, "seen": ""}
+
+
+def _ov_kx_tick():
+    if _ov_xray_pids():
+        _OV_KX["down"] = 0
+        return
+    _OV_KX["down"] += 1
+    if _OV_KX["down"] < 3:
+        return
+    try:
+        with open(_OV_KX_CFG, "rb") as f:
+            raw = f.read()
+        mark = hashlib.sha256(raw).hexdigest()
+        if mark == _OV_KX["seen"]:
+            return
+        cfg = json.loads(raw)
+    except (OSError, ValueError):
+        return
+    _OV_KX["seen"] = mark
+    err = _ov_kx_test(cfg)
+    if err is None:   # nothing wrong with the settings: somebody stopped Xray on purpose
+        return
+    con = sqlite3.connect(DB_URI, uri=True, timeout=10.0)
+    try:
+        rows = {str(t): (i, str(r or ""), p) for i, t, r, p in con.execute("SELECT id, tag, remark, port FROM inbounds WHERE enable = 1")}
+    finally:
+        con.close()
+    mine = lambda: [x for x in cfg.get("inbounds") or [] if str(x.get("tag")) in rows]
+    bad, first = [], err
+    while err is not None and len(bad) < 20:
+        m = [t for t in re.findall(r"with tag (\S+)", err) if t in rows and t not in [b[0] for b in bad]]
+        hit = m[0] if m else None
+        if not hit:   # Xray does not name it: leave each one out in turn
+            for x in mine():
+                if _ov_kx_test(dict(cfg, inbounds=[y for y in cfg["inbounds"] if y is not x])) is None:
+                    hit = str(x.get("tag"))
+                    break
+        if not hit:
+            break
+        bad.append((hit, _ov_kx_why(err), _ov_kx_last(err).split(" > ")[-1][:200]))
+        cfg["inbounds"] = [y for y in cfg["inbounds"] if str(y.get("tag")) != hit]
+        err = _ov_kx_test(cfg)
+    if err is not None or not bad:   # not the fault of an inbound: say it, change nothing
+        _ov_kx_note("xray", why=_ov_kx_last(first)[-260:])
+        return
+    with open(_OV_KX_CFG, "rb") as f:   # somebody may have put it right in the meantime
+        if _ov_xray_pids() or hashlib.sha256(f.read()).hexdigest() != mark:
+            _OV_KX["seen"] = ""
+            return
+    con = sqlite3.connect(DB_PATH, timeout=15.0)
+    try:
+        con.executemany("UPDATE inbounds SET enable = 0 WHERE id = ?", [(rows[t][0],) for t, _, _ in bad])
+        con.commit()
+    finally:
+        con.close()
+    for t, why, text in bad:
+        _ov_kx_note("inbound-off", inbound=rows[t][0], name=rows[t][1], port=rows[t][2], why=why, text=text)
+
+
+# MTProto inbounds are served by a small program next to Xray that the package did not contain, so they never answered.
+_OV_MTG = {"at": 0.0, "tries": 0}
+_OV_MTG_URL = "https://github.com/mhsanaei/mtg-multi/releases/download/v1.17.0/mtg-multi-1.17.0-linux-{a}.tar.gz"
+_OV_MTG_SUM = {"amd64": "583eeb93790e60c6b8472aabce7256a2f24d944e7a774bb023eab123bb4b8c1d", "arm64": "1f5d62e78a421dd38339e985667500144b056dd938c3101409d05db5ab4f42e3"}
+
+
+def _ov_mtg_tick():
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine)
+    exe = os.path.join(os.path.dirname(_OV_KX_CFG), f"mtg-linux-{arch}")
+    if not arch or os.path.isfile(exe) or time.time() < _OV_MTG["at"]:
+        return
+    con = sqlite3.connect(DB_URI, uri=True, timeout=10.0)
+    try:
+        if not con.execute("SELECT 1 FROM inbounds WHERE protocol = 'mtproto' AND enable = 1 AND COALESCE(node_id, 0) = 0 LIMIT 1").fetchone():
+            _OV_MTG["at"] = time.time() + 6
+            return
+    finally:
+        con.close()
+    _OV_MTG["at"], _OV_MTG["tries"] = time.time() + 600, _OV_MTG["tries"] + 1
+    try:
+        with urllib.request.urlopen(_OV_MTG_URL.format(a=arch), timeout=60) as x:
+            raw = x.read(40_000_000)
+        if hashlib.sha256(raw).hexdigest() != _OV_MTG_SUM[arch]:
+            raise ValueError("wrong file")
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as z:
+            body = z.extractfile(next(m for m in z.getmembers() if m.isfile() and m.name.endswith("/mtg-multi"))).read()
+        with open(exe + ".tmp", "wb") as f:
+            f.write(body)
+        os.chmod(exe + ".tmp", 0o755)
+        os.replace(exe + ".tmp", exe)
+    except Exception:
+        if _OV_MTG["tries"] == 1:
+            _ov_kx_note("mtproto", why="download")
+
+
+def _ov_kx_loop():
+    con, last = None, None
+    while True:
+        try:
+            if con is None:
+                con = sqlite3.connect(DB_URI, uri=True, timeout=10.0, check_same_thread=False)
+            v = con.execute("PRAGMA data_version").fetchone()[0]
+            if v != last:
+                last = v
+                if any([_ov_ss_tick(), _ov_ss_kcp(), _ov_empty_maps()]):
+                    _ov_xray_reload()
+                    _OV_KX["down"] = -3   # the panel needs a moment to start it with the right keys
+            _ov_kx_tick()
+            _ov_mtg_tick()
+        except sqlite3.Error:
+            con = None
+        except Exception:
+            pass
+        time.sleep(3.0)
+# === OV_KEEP_XRAY_END ===
+
 
 def _ov_tm_read_state():
     import sqlite3 as _ov_sql
@@ -1402,6 +2154,7 @@ def _ov_tm_handle_request(handler, method):
 
         con = _ov_sql.connect("/etc/over-panel/over-panel.db", timeout=15.0)
         con.execute("PRAGMA busy_timeout = 15000;")
+        _ov_tm_tables(con)
 
         if tt == "client":
             email = str(data.get("email", "")).strip()
@@ -1461,188 +2214,97 @@ def _ov_tm_handle_request(handler, method):
     except Exception as e:
         return _ov_tm_json_reply(handler, 400, {"ok": False, "error": str(e)})
 # === OP_V43_TM_API_END ===
-# === OV_TM_WORKER_START ===
-_OV_TM_WORKER_STARTED = False
-_OV_TM_FRAC = {}
 
-def _ov_tm_ensure_watermarks(con):
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS ov_tm_watermarks (
-            ct_id INTEGER PRIMARY KEY,
-            last_up INTEGER NOT NULL DEFAULT 0,
-            last_down INTEGER NOT NULL DEFAULT 0,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        )
-    """)
 
-def _ov_tm_tick():
-    import sqlite3 as _s, time as _t
-    db = "/etc/over-panel/over-panel.db"
-    con = _s.connect(db, timeout=15.0, isolation_level=None)
-    try:
-        con.execute("PRAGMA busy_timeout = 15000;")
-        _ov_tm_ensure_tables(con)
-        _ov_tm_ensure_watermarks(con)
+# Files for the one command that builds the Iran side of a tunnel (overtun-orchestrator.py makes them, with a random address that lives one hour)
+WAY_DIR = "/etc/over-panel/overtun-way2"
 
-        inb_mult = {}
-        node_mult = {}
-        for tt, tid, mv in con.execute("SELECT target_type, target_id, multiplier FROM ov_traffic_multipliers"):
-            try:
-                f = float(mv)
-                if tt == "inbound":
-                    inb_mult[int(tid)] = f
-                elif tt == "node":
-                    node_mult[int(tid)] = f
-            except Exception:
-                pass
 
-        cli_mult = {}
-        for em, mv in con.execute("SELECT email, multiplier FROM ov_client_multipliers"):
-            if em:
-                try:
-                    cli_mult[str(em)] = float(mv)
-                except Exception:
-                    pass
+def _way_dir(path):
+    m = re.match(r"^/__ov_tun/([0-9a-f]{32})/([a-z0-9-]{2,12})$", path.split("?", 1)[0])
+    d = os.path.join(WAY_DIR, m.group(1)) if m else ""
+    return (d, m.group(2)) if d and os.path.isdir(d) and time.time() - os.path.getmtime(WAY_DIR) < 4000 else ("", "")
 
-        inb_node = {}
-        for iid, nid in con.execute("SELECT id, COALESCE(node_id, 0) FROM inbounds"):
-            inb_node[int(iid)] = int(nid or 0)
 
-        wms = {}
-        for cid, lu, ld in con.execute("SELECT ct_id, last_up, last_down FROM ov_tm_watermarks"):
-            wms[int(cid)] = (int(lu or 0), int(ld or 0))
+def _way_end(h, code, text=""):
+    body = text.encode()
+    h.send_response(code)
+    h.send_header("Content-Type", "text/plain; charset=utf-8")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
 
-        rows = con.execute("SELECT id, inbound_id, email, COALESCE(up, 0), COALESCE(down, 0) FROM client_traffics").fetchall()
-        needs_write = False
-        for cid, iid, em, cu, cd in rows:
-            cid = int(cid); cu = int(cu); cd = int(cd)
-            prev = wms.get(cid)
-            if prev is None or prev[0] != cu or prev[1] != cd:
-                needs_write = True
-                break
-        if not needs_write:
-            return
 
-        now = int(_t.time())
-        con.execute("BEGIN IMMEDIATE")
-        rows = con.execute("SELECT id, inbound_id, email, COALESCE(up, 0), COALESCE(down, 0) FROM client_traffics").fetchall()
-        wms = {int(c): (int(u or 0), int(d or 0)) for c, u, d in con.execute("SELECT ct_id, last_up, last_down FROM ov_tm_watermarks")}
+def send_way_file(h, path):
+    d, name = _way_dir(path)
+    f = os.path.join(d, name) if d and name in ("go", "over-tun", "frp-amd64", "frp-arm64", "udp2raw") else ""
+    if d and name in ("has-amd64", "has-arm64"):
+        arch = name[4:]
+        return _way_end(h, 200, "yes" if os.path.isfile(os.path.join(d, "frp-" + arch)) else "no" if os.path.isfile(os.path.join(d, "no-frp-" + arch)) else "wait")
+    if not f or not os.path.isfile(f):
+        return _way_end(h, 404)
+    h.send_response(200)
+    h.send_header("Content-Type", "application/octet-stream")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("Content-Length", str(os.path.getsize(f)))
+    h.end_headers()
+    with open(f, "rb") as src:
+        shutil.copyfileobj(src, h.wfile, 262144)
 
-        for cid, iid, em, cu, cd in rows:
-            cid = int(cid); iid = int(iid or 0); em = str(em or ""); cu = int(cu); cd = int(cd)
-            prev = wms.get(cid)
-            if prev is None:
-                con.execute(
-                    "INSERT OR REPLACE INTO ov_tm_watermarks (ct_id, last_up, last_down, updated_at) VALUES (?, ?, ?, ?)",
-                    (cid, cu, cd, now)
-                )
-                continue
 
-            lu, ld = prev
-            if cu == lu and cd == ld:
-                continue
-
-            if cu < lu or cd < ld:
-                _OV_TM_FRAC.pop(cid, None)
-                con.execute(
-                    "UPDATE ov_tm_watermarks SET last_up = ?, last_down = ?, updated_at = ? WHERE ct_id = ?",
-                    (cu, cd, now, cid)
-                )
-                continue
-
-            du = cu - lu
-            dd = cd - ld
-
-            m = 1.0
-            if em in cli_mult and abs(cli_mult[em] - 1.0) > 0.0001:
-                m = cli_mult[em]
-            elif iid in inb_mult and abs(inb_mult[iid] - 1.0) > 0.0001:
-                m = inb_mult[iid]
-            else:
-                nid = inb_node.get(iid, 0)
-                if nid > 0 and nid in node_mult and abs(node_mult[nid] - 1.0) > 0.0001:
-                    m = node_mult[nid]
-
-            if abs(m - 1.0) <= 0.0001:
-                con.execute(
-                    "UPDATE ov_tm_watermarks SET last_up = ?, last_down = ?, updated_at = ? WHERE ct_id = ?",
-                    (cu, cd, now, cid)
-                )
-                continue
-
-            fu, fd = _OV_TM_FRAC.get(cid, (0.0, 0.0))
-            raw_eu = du * (m - 1.0) + fu
-            raw_ed = dd * (m - 1.0) + fd
-            eu = int(raw_eu)
-            ed = int(raw_ed)
-            _OV_TM_FRAC[cid] = (raw_eu - eu, raw_ed - ed)
-
-            new_up = max(0, cu + eu)
-            new_down = max(0, cd + ed)
-            app_u = new_up - cu
-            app_d = new_down - cd
-
-            if app_u != 0 or app_d != 0:
-                con.execute(
-                    "UPDATE client_traffics SET up = ?, down = ? WHERE id = ?",
-                    (new_up, new_down, cid)
-                )
-                if iid > 0:
-                    con.execute(
-                        "UPDATE inbounds SET up = MAX(0, COALESCE(up, 0) + ?), down = MAX(0, COALESCE(down, 0) + ?) WHERE id = ?",
-                        (app_u, app_d, iid)
-                    )
-                if em:
-                    con.execute(
-                        "UPDATE client_global_traffics SET up = MAX(0, COALESCE(up, 0) + ?), down = MAX(0, COALESCE(down, 0) + ?), updated_at = ? WHERE email = ?",
-                        (app_u, app_d, now, em)
-                    )
-
-            con.execute(
-                "UPDATE ov_tm_watermarks SET last_up = ?, last_down = ?, updated_at = ? WHERE ct_id = ?",
-                (new_up, new_down, now, cid)
-            )
-
-        con.execute("COMMIT")
-    except Exception:
-        try:
-            con.execute("ROLLBACK")
-        except Exception:
-            pass
-    finally:
-        con.close()
-
-def _ov_tm_worker_loop():
-    import time as _t
-    _t.sleep(2.0)
-    while True:
-        try:
-            _ov_tm_tick()
-        except Exception:
-            pass
-        _t.sleep(4.0)
-
-def _ov_tm_start_worker():
-    global _OV_TM_WORKER_STARTED
-    if _OV_TM_WORKER_STARTED:
-        return
-    _OV_TM_WORKER_STARTED = True
-    import threading as _th
-    _th.Thread(target=_ov_tm_worker_loop, name="ov-tm-worker", daemon=True).start()
-# === OV_TM_WORKER_END ===
-
+def take_way_answer(h, path):
+    d, name = _way_dir(path)
+    size = int(h.headers.get("Content-Length") or 0)
+    if not d or name not in ("tell", "code") or not 0 < size < 16384:
+        return _way_end(h, 404)
+    body = h.rfile.read(size).decode("utf-8", "ignore")
+    ip = (h.headers.get("X-Real-IP") or "").strip()
+    if name == "tell":
+        q = urllib.parse.parse_qs(body)
+        rec = {"s": (q.get("s") or [""])[0][:20], "m": (q.get("m") or [""])[0][:300], "ip": ip}
+    else:
+        rec = {"b": body.strip(), "ip": ip}
+    tmp = os.path.join(d, name + ".new")
+    with open(tmp, "w") as f:
+        json.dump(rec, f)
+    os.replace(tmp, os.path.join(d, name + ".json"))
+    return _way_end(h, 200, "ok")
 
 
 class Handler(BaseHTTPRequestHandler):
     # === OP_V43_TM_ROUTE_POST_START ===
+    def do_PATCH(self):
+        if not reseller_api(self):
+            self.send_error(405)
+
+    do_PUT = do_DELETE = do_OPTIONS = do_PATCH
+
     def do_POST(self):
-        if self.path.split('?', 1)[0] == '/__ov_multiplier':
+        if reseller_api(self):
+            return
+        path = self.path.split('?', 1)[0]
+        if path in ('/__ov_multiplier', '/__ov_notes') and not self.headers.get("X-OV-Panel-Path"):   # sent by the panel page only
+            return _ov_tm_json_reply(self, 403, {"ok": False, "error": "unauthorized"})
+        if path == '/__ov_multiplier':
             return _ov_tm_handle_request(self, 'POST')
+        if path == '/__ov_notes':
+            if not _ov_tm_verify_admin(self):
+                return _ov_tm_json_reply(self, 403, {"ok": False, "error": "unauthorized"})
+            try:
+                _ov_kx_forget(str(json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2000)) or b"{}").get("id") or ""))
+            except (OSError, ValueError):
+                pass
+            return _ov_tm_json_reply(self, 200, {"ok": True, "notes": _ov_kx_notes()})
+        if self.path.startswith("/__ov_tun/"):
+            return take_way_answer(self, self.path)
         self.send_response(404)
         self.end_headers()
     # === OP_V43_TM_ROUTE_POST_END ===
 
     def do_GET(self):
+        if reseller_api(self):
+            return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -1651,6 +2313,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/__ov_multiplier":
             return _ov_tm_handle_request(self, "GET")
         # === OP_V43_TM_ROUTE_GET_END ===
+        if path.startswith("/__ov_tun/"):
+            return send_way_file(self, path)
         if path == "/__ov_qr":
             png = generate_qr_png((qs.get("d") or [""])[0])
             if not png:
@@ -1677,6 +2341,19 @@ class Handler(BaseHTTPRequestHandler):
             return
 
 
+
+        if self.headers.get("X-OV-Reseller") == "1":
+            return send_reseller_page(self, path)
+
+        if self.headers.get("X-OV-Sub-Page") == "1" and path.startswith(sub_path):
+            try:
+                return proxy_sub_page(self)
+            except Exception:
+                # nginx falls back to the panel's own page
+                self.send_response(502)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
 
         # Serve standard WireGuard Subscription on <subPath><subId>
         if path.startswith(sub_path) and len(path) > len(sub_path):
@@ -1756,8 +2433,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b64_payload)
             return
 
+        if not _ov_tm_verify_admin(self):   # names of the clients and their links: only for the admin
+            return _ov_tm_json_reply(self, 403, {"error": "unauthorized", "byPort": {}, "clients": {}, "byPortClients": {}})
         try:
-            body = json.dumps(query_status(self.headers.get("Host", "")), ensure_ascii=False).encode("utf-8")
+            body = json.dumps(dict(query_status(self.headers.get("Host", "")), notes=_ov_kx_notes()), ensure_ascii=False).encode("utf-8")
             self.send_response(200)
         except Exception as e:
             body = json.dumps({"error": str(e), "byPort": {}, "clients": {}, "byPortClients": {}}).encode("utf-8")
@@ -1775,87 +2454,57 @@ class Handler(BaseHTTPRequestHandler):
 
 # === OP_V65_PORT_WATCHER_START ===
 def _ov_v65_start_ep_port_watcher():
-    import threading as _th, time as _tm, sqlite3 as _sq, json as _js
-    if getattr(_ov_v65_start_ep_port_watcher, "_started", False):
-        return
-    _ov_v65_start_ep_port_watcher._started = True
-
-    def _loop():
-        db_p = "/etc/over-panel/over-panel.db"
-        last_ports = {}
-        last_dv = None
+    """When an inbound gets another port, the addresses that were shown with the old port follow it. Others (443 of a CDN) stay."""
+    def run():
+        con, seen, last = None, {}, None
         while True:
             try:
-                rcon = _sq.connect(f"file:{db_p}?mode=ro", uri=True, timeout=3.0)
-                dv = rcon.execute("PRAGMA data_version").fetchone()[0]
-                if last_dv is not None and dv == last_dv:
-                    rcon.close()
-                    _tm.sleep(1.2)
-                    continue
-                last_dv = dv
-                rows = rcon.execute("SELECT id, port, stream_settings FROM inbounds").fetchall()
-                host_rows = rcon.execute("SELECT id, inbound_id, port FROM hosts WHERE inbound_id IS NOT NULL").fetchall()
-                rcon.close()
-
-                hosts_by_inb = {}
-                for hid, hiid, hport in host_rows:
-                    hosts_by_inb.setdefault(hiid, []).append((hid, hport))
-
-                to_fix_inb = []
-                to_fix_hosts = []
-                for iid, port, ss_str in rows:
-                    port = int(port or 0)
-                    if port <= 0:
-                        continue
-                    prev = last_ports.get(iid)
-                    last_ports[iid] = port
-                    # Trigger sync whenever an inbound port changes OR drifts right after a port edit
-                    if prev is not None and prev != port:
-                        if ss_str:
-                            try:
-                                ss = _js.loads(ss_str)
-                                changed = False
-                                for k in ("externalProxy", "external_proxy"):
-                                    arr = ss.get(k)
-                                    if isinstance(arr, list) and arr:
-                                        for ep in arr:
-                                            if isinstance(ep, dict) and int(ep.get("port") or 0) != port:
-                                                ep["port"] = port
-                                                changed = True
-                                if changed:
-                                    to_fix_inb.append((iid, _js.dumps(ss, ensure_ascii=False)))
-                            except Exception:
-                                pass
-                        for hid, hport in hosts_by_inb.get(iid, []):
-                            if int(hport or 0) != port:
-                                to_fix_hosts.append((port, iid))
-                                break
-
-                if to_fix_inb or to_fix_hosts:
-                    wcon = _sq.connect(db_p, timeout=8.0)
-                    wcon.execute("PRAGMA busy_timeout = 8000;")
-                    touched = set()
-                    for iid, new_ss in to_fix_inb:
-                        wcon.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (new_ss, iid))
-                        touched.add(iid)
-                    for new_p, iid in to_fix_hosts:
-                        wcon.execute("UPDATE hosts SET port = ? WHERE inbound_id = ? AND (port IS NULL OR port != ?)", (new_p, iid, new_p))
-                        touched.add(iid)
-                    for iid in touched:
-                        wcon.execute(
-                            "UPDATE clients SET snapshot_revision = lower(hex(randomblob(16))) "
-                            "WHERE id IN (SELECT client_id FROM client_inbounds WHERE inbound_id = ?) "
-                            "OR email IN (SELECT email FROM client_traffics WHERE inbound_id = ?)",
-                            (iid, iid)
-                        )
-                    wcon.commit()
-                    wcon.close()
-                    last_dv = None
+                if con is None:
+                    con = sqlite3.connect(DB_URI, uri=True, timeout=5.0, check_same_thread=False)
+                v = con.execute("PRAGMA data_version").fetchone()[0]
+                if v != last:
+                    last = v
+                    now = {int(i): int(p or 0) for i, p in con.execute("SELECT id, port FROM inbounds")}
+                    for iid, port in now.items():
+                        was = seen.get(iid)
+                        if was and port and was != port:
+                            _ov_ep_follow(iid, was, port)
+                    seen = now
+            except sqlite3.Error:
+                con = None
             except Exception:
                 pass
-            _tm.sleep(1.2)
+            time.sleep(1.5)
 
-    _th.Thread(target=_loop, name="ov-v65-ep-port-watcher", daemon=True).start()
+    threading.Thread(target=run, name="ov-v65-ep-port-watcher", daemon=True).start()
+
+
+def _ov_ep_follow(iid, was, port):
+    con = sqlite3.connect(DB_PATH, timeout=8.0, isolation_level=None)
+    try:
+        con.execute("PRAGMA busy_timeout = 8000;")
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT stream_settings FROM inbounds WHERE id = ?", (iid,)).fetchone()
+        ss = json.loads(row[0] or "{}") if row else {}
+        n = 0
+        for k in ("externalProxy", "external_proxy"):
+            for ep in ss.get(k) or []:
+                if isinstance(ep, dict) and str(ep.get("port") or "") == str(was):
+                    ep["port"] = port
+                    n += 1
+        if n:
+            con.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(ss, ensure_ascii=False), iid))
+        n += con.execute("UPDATE hosts SET port = ? WHERE inbound_id = ? AND port = ?", (port, iid, was)).rowcount
+        if n:
+            con.execute("UPDATE clients SET snapshot_revision = lower(hex(randomblob(16))) WHERE id IN (SELECT client_id FROM client_inbounds WHERE inbound_id = ?)", (iid,))
+        con.execute("COMMIT")
+    except Exception:
+        try:
+            con.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+    finally:
+        con.close()
 # === OP_V65_PORT_WATCHER_END ===
 
 
@@ -1864,6 +2513,8 @@ if __name__ == "__main__":
     meter_wireguard_once()
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=wg_meter_loop, daemon=True).start()
+    threading.Thread(target=_ov_tm_loop, daemon=True).start()
+    threading.Thread(target=_ov_wp_loop, daemon=True).start()
+    threading.Thread(target=_ov_kx_loop, daemon=True).start()
     _ov_v65_start_ep_port_watcher()
-    _ov_tm_start_worker()
     ThreadingHTTPServer(("127.0.0.1", API_PORT), Handler).serve_forever()

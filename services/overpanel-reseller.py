@@ -4,6 +4,7 @@ Over-Panel v20.15 — Pro Reseller Management, Announcements, White-Label Sub Br
 Zero external dependencies (Python 3 standard library only).
 """
 import base64
+import email.parser as email_parser
 import hashlib
 import hmac
 import json
@@ -11,11 +12,15 @@ import os
 import re
 import secrets
 import sqlite3
+import ssl
 import struct
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid as uuid_mod
 
 STATE_DIR = "/etc/over-panel"
@@ -171,7 +176,55 @@ def init_reseller_schema(conn):
     _ensure_col(conn, "resellers", "totp_secret", "TEXT DEFAULT ''")
     _ensure_col(conn, "resellers", "totp_enabled", "INTEGER DEFAULT 0")
     _ensure_col(conn, "resellers", "totp_pending_secret", "TEXT DEFAULT ''")
+    _ensure_col(conn, "resellers", "slug", "TEXT DEFAULT ''")
+    _ensure_col(conn, "resellers", "slug_random", "INTEGER DEFAULT 0")
+    _ensure_col(conn, "reseller_sessions", "tab_key", "TEXT DEFAULT ''")
+    for col, ddl in (("api_hash", "TEXT DEFAULT ''"), ("api_hint", "TEXT DEFAULT ''"), ("api_enabled", "INTEGER DEFAULT 0"), ("api_allowed", "INTEGER DEFAULT 1"),
+                     ("api_created", "INTEGER DEFAULT 0"), ("api_last", "INTEGER DEFAULT 0"), ("api_last_ip", "TEXT DEFAULT ''"), ("api_calls", "INTEGER DEFAULT 0")):
+        _ensure_col(conn, "resellers", col, ddl)
+    fill_missing_slugs(conn)
     conn.commit()
+
+
+# ---- every reseller has its own login address: /reseller/<random code>, there is no common one ----
+SLUG_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
+SLUG_LEN = 14
+
+
+def clean_slug(raw):
+    return re.sub(r"[^a-z0-9_-]", "", str(raw or "").strip().lower())[:32]
+
+
+def new_slug(conn):
+    while True:
+        slug = "".join(secrets.choice(SLUG_CHARS) for _ in range(SLUG_LEN))
+        if not conn.execute("SELECT 1 FROM resellers WHERE slug = ?", (slug,)).fetchone():
+            return slug
+
+
+def fill_missing_slugs(conn):
+    """Also replaces addresses of an earlier version that were made from the shop name."""
+    for row in conn.execute("SELECT id FROM resellers WHERE COALESCE(slug, '') = '' OR COALESCE(slug_random, 0) = 0").fetchall():
+        conn.execute("UPDATE resellers SET slug = ?, slug_random = 1 WHERE id = ?", (new_slug(conn), int(row[0])))
+
+
+def check_username(conn, raw, exclude_id=0):
+    name = re.sub(r"[^A-Za-z0-9._-]", "", str(raw or "").strip())
+    if len(name) < 3 or len(name) > 32:
+        return "", {"ok": False, "code": "username_invalid", "error": "Username must be 3-32 alphanumeric characters (a-z, 0-9, ., _, -)."}
+    if conn.execute("SELECT 1 FROM resellers WHERE lower(username) = lower(?) AND id <> ?", (name, int(exclude_id))).fetchone():
+        return "", {"ok": False, "code": "username_taken", "error": f"Username '{name}' is already taken."}
+    return name, None
+
+
+def portal_brand(rconn, slug):
+    """Name and logo for the login page of one reseller (the same data its public subscription page shows)."""
+    row = rconn.execute("SELECT * FROM resellers WHERE lower(slug) = ?", (clean_slug(slug),)).fetchone()
+    if not row:
+        return {"ok": True, "found": False}
+    b = sanitize_sub_branding(safe_json_loads(row["sub_branding"], {}), row)
+    return {"ok": True, "found": True, "slug": str(row["slug"]), "name": str(row["display_name"] or row["username"]),
+            "logo": str(b.get("logoData") or ""), "supportUrl": str(b.get("supportUrl") or "")}
 
 
 def hash_password(pw):
@@ -519,6 +572,12 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
     grpc_s = stream.get("grpcSettings") or {}
     httpup_s = stream.get("httpupgradeSettings") or {}
     xhttp_s = stream.get("xhttpSettings") or stream.get("splithttpSettings") or {}
+    th = (stream.get("tcpSettings") or {}).get("header") or {}
+    tcp_http = None
+    if str(th.get("type") or "") == "http":   # RAW with the look of HTTP: the client must send the same host and path
+        rq = th.get("request") or {}
+        hh = next((v for k, v in (rq.get("headers") or {}).items() if str(k).lower() == "host"), "")
+        tcp_http = (str(hh[0] if isinstance(hh, list) and hh else hh or ""), str((rq.get("path") or ["/"])[0]))
 
     if is_wireguard_proto(proto):
         priv = str(cl_obj.get("privateKey") or cl_obj.get("secretKey") or cl_obj.get("wgPrivateKey") or cl_obj.get("password") or "").strip()
@@ -538,14 +597,19 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
             if v is not None and str(v).strip() not in ("", "0"):
                 params.append((k, str(v)))
         scheme = "amneziawg" if proto in ("amneziawg", "awg") else "wireguard"
-        return f"{scheme}://{urllib.parse.quote(priv)}@{host}:{port}?{urllib.parse.urlencode(params)}#{urllib.parse.quote(tag_name)}"
+        return f"{scheme}://{urllib.parse.quote(priv, safe='')}@{host}:{port}?{urllib.parse.urlencode(params)}#{urllib.parse.quote(tag_name)}"
 
     if proto in ("hysteria2", "hysteria", "hy2"):
-        pw = str(cl_obj.get("password") or cl_obj.get("auth") or cl_obj.get("id") or "")
+        pw = str(cl_obj.get("auth") or cl_obj.get("password") or cl_obj.get("id") or "")
         sni = str(tls_s.get("serverName") or inb_set.get("sni") or "")
-        params = []
+        params = [("security", "tls")]
+        if tls_s.get("alpn"):
+            params.append(("alpn", ",".join(tls_s["alpn"])))
         if sni:
             params.append(("sni", sni))
+        salt = next((m for m in ((stream.get("finalmask") or {}).get("udp") or []) if isinstance(m, dict) and m.get("type") == "salamander"), None)
+        if salt:
+            params += [("obfs", "salamander"), ("obfs-password", str((salt.get("settings") or {}).get("password") or ""))]
         if (tls_s.get("settings") or {}).get("allowInsecure"):
             params.append(("insecure", "1"))
         obfs = inb_set.get("obfs") or {}
@@ -554,16 +618,16 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
             if obfs.get("password"):
                 params.append(("obfs-password", str(obfs.get("password"))))
         q = ("?" + urllib.parse.urlencode(params)) if params else ""
-        return f"hy2://{urllib.parse.quote(pw)}@{host}:{port}{q}#{urllib.parse.quote(tag_name)}"
+        return f"hysteria2://{urllib.parse.quote(pw, safe='')}@{host}:{port}{q}#{urllib.parse.quote(tag_name)}"
 
     if proto == "tuic":
         uid = str(cl_obj.get("id") or cl_obj.get("uuid") or "")
         pw = str(cl_obj.get("password") or "")
         sni = str(tls_s.get("serverName") or "")
-        params = [("congestion_control", "bbr"), ("alpn", "h3"), ("udp_relay_mode", "native")]
+        params = [("congestion_control", str(inb_set.get("congestionControl") or inb_set.get("congestion_control") or "bbr")), ("alpn", ",".join(tls_s.get("alpn") or ["h3"])), ("udp_relay_mode", "native")]
         if sni:
             params.append(("sni", sni))
-        return f"tuic://{urllib.parse.quote(uid)}:{urllib.parse.quote(pw)}@{host}:{port}?{urllib.parse.urlencode(params)}#{urllib.parse.quote(tag_name)}"
+        return f"tuic://{urllib.parse.quote(uid, safe='')}:{urllib.parse.quote(pw, safe='')}@{host}:{port}?{urllib.parse.urlencode(params)}#{urllib.parse.quote(tag_name)}"
 
     if proto in ("socks", "socks5", "http"):
         user = str(cl_obj.get("user") or cl_obj.get("email") or "")
@@ -579,11 +643,21 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
         vm = {
             "v": "2", "ps": tag_name, "add": host, "port": str(port),
             "id": str(cl_obj.get("id") or ""), "aid": "0", "scy": str(cl_obj.get("security") or "auto"),
-            "net": net, "type": "none",
-            "host": str((ws_s.get("headers") or {}).get("Host") or ws_s.get("host") or ""),
-            "path": str(ws_s.get("path") or "/"),
+            "net": net, "type": "none", "host": "", "path": "",
             "tls": "tls" if sec == "tls" else "", "sni": str(tls_s.get("serverName") or ""),
         }
+        if net == "ws":
+            vm.update(host=str((ws_s.get("headers") or {}).get("Host") or ws_s.get("host") or ""), path=str(ws_s.get("path") or "/"))
+        elif net == "grpc":
+            vm.update(path=str(grpc_s.get("serviceName") or ""), authority=str(grpc_s.get("authority") or ""), type="multi" if grpc_s.get("multiMode") else "gun")
+        elif net == "httpupgrade":
+            vm.update(host=str(httpup_s.get("host") or ""), path=str(httpup_s.get("path") or "/"))
+        elif net in ("xhttp", "splithttp"):
+            vm.update(host=str(xhttp_s.get("host") or ""), path=str(xhttp_s.get("path") or "/"), type=str(xhttp_s.get("mode") or "auto"))
+        elif net == "tcp" and tcp_http:
+            vm.update(type="http", host=tcp_http[0], path=tcp_http[1])
+        if sec == "tls":
+            vm.update(alpn=",".join(tls_s.get("alpn") or []), fp=str((tls_s.get("settings") or {}).get("fingerprint") or ""))
         return "vmess://" + base64.b64encode(json.dumps(vm, separators=(",", ":")).encode("utf-8")).decode("ascii")
 
     if proto == "shadowsocks":
@@ -591,12 +665,14 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
         srv_pw = str(inb_set.get("password") or "")
         cl_pw = str(cl_obj.get("password") or "")
         cred = f"{method}:{srv_pw}:{cl_pw}" if (srv_pw and "2022" in method) else f"{method}:{cl_pw or srv_pw}"
-        return f"ss://{base64.b64encode(cred.encode('utf-8')).decode('ascii')}@{host}:{port}#{urllib.parse.quote(tag_name)}"
+        # the keys of Shadowsocks 2022 are written plainly (SIP022), older ciphers as base64
+        user = ":".join(urllib.parse.quote(x, safe="") for x in cred.split(":")) if cred.startswith("2022-") else base64.b64encode(cred.encode("utf-8")).decode("ascii")
+        return f"ss://{user}@{host}:{port}#{urllib.parse.quote(tag_name)}"
 
     user_key = str(cl_obj.get("password") if proto == "trojan" else cl_obj.get("id") or "")
     params = [("type", net)]
     if proto == "vless":
-        params.append(("encryption", "none"))
+        params.append(("encryption", str(inb_set.get("encryption") or "none")))
     params.append(("security", sec))
     if sec == "reality":
         pbk = str(rs_sub.get("publicKey") or rs.get("publicKey") or "")
@@ -611,37 +687,232 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
         if sni_val: params.append(("sni", sni_val))
         if sid_val: params.append(("sid", sid_val))
         if spx: params.append(("spx", spx))
+        if rs_sub.get("mldsa65Verify"): params.append(("pqv", str(rs_sub["mldsa65Verify"])))
     elif sec == "tls":
         sni_val = str(tls_s.get("serverName") or "")
         if sni_val: params.append(("sni", sni_val))
         fp = str((tls_s.get("settings") or {}).get("fingerprint") or "")
         if fp: params.append(("fp", fp))
+        if tls_s.get("alpn"): params.append(("alpn", ",".join(tls_s["alpn"])))
 
     if net == "ws":
         if ws_s.get("path"): params.append(("path", str(ws_s.get("path"))))
         wh = str((ws_s.get("headers") or {}).get("Host") or ws_s.get("host") or "")
         if wh: params.append(("host", wh))
-    elif net == "grpc" and grpc_s.get("serviceName"):
-        params.append(("serviceName", str(grpc_s.get("serviceName"))))
+    elif net == "grpc":
+        params += [("serviceName", str(grpc_s.get("serviceName") or "")), ("authority", str(grpc_s.get("authority") or ""))]
+        if grpc_s.get("multiMode"): params.append(("mode", "multi"))
+    elif net == "tcp" and tcp_http:
+        params += [("headerType", "http"), ("path", tcp_http[1]), ("host", tcp_http[0])]
     elif net == "httpupgrade":
         if httpup_s.get("path"): params.append(("path", str(httpup_s.get("path"))))
         if httpup_s.get("host"): params.append(("host", str(httpup_s.get("host"))))
     elif net in ("xhttp", "splithttp"):
         if xhttp_s.get("path"): params.append(("path", str(xhttp_s.get("path"))))
         if xhttp_s.get("host"): params.append(("host", str(xhttp_s.get("host"))))
+        params.append(("mode", str(xhttp_s.get("mode") or "auto")))
+        if xhttp_s.get("extra"): params.append(("extra", json.dumps(xhttp_s["extra"], separators=(",", ":"), ensure_ascii=False) if isinstance(xhttp_s["extra"], dict) else str(xhttp_s["extra"])))
 
     flow = str(cl_obj.get("flow") or "")
     if proto == "vless" and flow:
         params.append(("flow", flow))
-    return f"{proto}://{urllib.parse.quote(user_key)}@{host}:{port}?{urllib.parse.urlencode(params)}#{urllib.parse.quote(tag_name)}"
+    return f"{proto}://{urllib.parse.quote(user_key, safe='')}@{host}:{port}?{urllib.parse.urlencode(params)}#{urllib.parse.quote(tag_name)}"
 
 def trigger_xray_live_reload():
     if os.environ.get("OP_RESELLER_NO_RELOAD") == "1":
         return
-    try:
-        subprocess.run(["pkill", "-TERM", "-f", "xray-linux"], capture_output=True, timeout=5)
+    try:   # only the Xray of the panel, the panel starts it again with the new settings
+        subprocess.run(["pkill", "-TERM", "-f", r"xray[^ ]* .*bin/config[.]json"], capture_output=True, timeout=5)
     except Exception:
         pass
+
+
+# ---- the panel's own API: what is changed there reaches the running Xray at once, nobody else loses the connection ----
+PANEL_KEY_FILE = os.path.join(STATE_DIR, ".reseller_panel_key")
+PANEL_KEY_NAME = "Over-Panel resellers"
+
+
+def _panel_key(new=False):
+    if not new:
+        try:
+            with open(PANEL_KEY_FILE, encoding="ascii") as f:
+                k = f.read().strip()
+            if k:
+                return k
+        except OSError:
+            pass
+    k = secrets.token_urlsafe(40)
+    conn = connect_panel_db()
+    if not conn:
+        return ""
+    try:
+        if not _table_exists(conn, "api_tokens"):
+            return ""
+        with conn:
+            conn.execute("DELETE FROM api_tokens WHERE name = ?", (PANEL_KEY_NAME,))
+            conn.execute("INSERT INTO api_tokens (name, token, enabled, created_at, scope, expires_at) VALUES (?, ?, 1, ?, 'admin', 0)",
+                         (PANEL_KEY_NAME, hashlib.sha256(k.encode()).hexdigest(), int(time.time())))
+    except sqlite3.Error:
+        return ""
+    finally:
+        conn.close()
+    fd = os.open(PANEL_KEY_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(k)
+    os.replace(PANEL_KEY_FILE + ".tmp", PANEL_KEY_FILE)
+    return k
+
+
+def panel_api(pconn, path, body):
+    """Answer of the panel, or None when it cannot be reached this way (the caller then writes to the database itself)."""
+    if os.environ.get("OP_RESELLER_NO_RELOAD") == "1" or os.environ.get("OP_PANEL_DB"):
+        return None
+    s = get_panel_settings(pconn)
+    tls = bool(s.get("webCertFile", "").strip() and s.get("webKeyFile", "").strip())
+    listen = s.get("webListen", "").strip()
+    host = "127.0.0.1" if listen in ("", "0.0.0.0", "::") else f"[{listen}]" if ":" in listen else listen
+    url = f"{'https' if tls else 'http'}://{host}:{s.get('webPort') or 2053}{(s.get('webBasePath') or '/').rstrip('/')}/panel/api/{path}"
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+    for attempt in (0, 1):
+        try:
+            key = _panel_key(new=attempt > 0)
+            if not key:
+                return None
+            h = {"Authorization": "Bearer " + key, "Content-Type": "application/json", "Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
+            if s.get("webDomain", "").strip():
+                h["Host"] = s["webDomain"].strip()
+            data = None if body is None else json.dumps(body).encode()
+            with opener.open(urllib.request.Request(url, data=data, headers=h, method="GET" if data is None else "POST"), timeout=25) as x:
+                a = json.loads(x.read().decode("utf-8", "replace"))
+                return a if isinstance(a, dict) and "success" in a else None
+        except urllib.error.HTTPError as e:
+            if e.code not in (401, 403, 404):
+                return None
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def panel_msg(a):
+    """Its error in few words: «…(text)» → text."""
+    m = str((a or {}).get("msg") or "").strip()
+    x = re.search(r"\((.+)\)\s*$", m, re.S)
+    return (x.group(1) if x else m).strip()[:200] or "The panel refused the change."
+
+
+def live_client(cl):
+    """A client of an inbound's settings → the body of the panel's client API. What is not named stays as it is."""
+    keep = ("id", "password", "auth", "email", "enable", "totalGB", "expiryTime", "limitIp", "limitHwid", "subId", "tgId", "reset", "trafficReset", "comment", "flow", "security")
+    o = {k: cl[k] for k in keep if cl.get(k) is not None}
+    g = cl.get("groupName", cl.get("group"))
+    if g is not None:
+        o["group"] = str(g)
+    return o
+
+
+def inbound_flow(inb_row, settings=None):
+    """Vision on a REALITY inbound: a new client gets the flow the others have."""
+    st = safe_json_loads(inb_row["stream_settings"], {})
+    if str(inb_row["protocol"] or "").lower() != "vless" or str(st.get("network") or "tcp").lower() != "tcp" or str(st.get("security") or "").lower() != "reality":
+        return ""
+    so = settings if settings is not None else safe_json_loads(inb_row["settings"], {})
+    return next((str(c["flow"]) for c in (so.get("clients") or []) if isinstance(c, dict) and c.get("flow")), "")
+
+
+def live_create(pconn, specs, ids, tpl):
+    """Create clients through the panel. None: not possible this way. {"error": …} or {"ok": True}."""
+    rows = [pconn.execute("SELECT id, protocol, settings, stream_settings FROM inbounds WHERE id = ?", (i,)).fetchone() for i in ids]
+    if any(x is None for x in rows):
+        return {"error": "Inbound not found"}
+    so = [safe_json_loads(x["settings"], {}) for x in rows]
+    flow = next((f for f in (inbound_flow(x, s) for x, s in zip(rows, so)) if f), "")
+    made = []
+    for em, uid, sid, pw, auth in specs:
+        cl = live_client(dict(tpl, email=em, id=uid, subId=sid, password=shared_password(so, pw), auth=auth))
+        if flow:
+            cl["flow"] = flow
+        a = panel_api(pconn, "clients/add", {"client": cl, "inboundIds": ids})
+        if a is None and not made:
+            return None
+        if not a or not a.get("success"):
+            if made:
+                panel_api(pconn, "clients/bulkDel", {"emails": made, "keepTraffic": False})
+            return {"error": panel_msg(a)}
+        made.append(em)
+    return {"ok": True}
+
+
+def live_update(pconn, email, cl, cur_ids=None, want_ids=None):
+    """None: not possible this way. "" when done, otherwise the error."""
+    a = panel_api(pconn, "clients/update/" + urllib.parse.quote(email, safe=""), live_client(cl))
+    if a is None:
+        return None
+    if not a.get("success"):
+        return panel_msg(a)
+    if want_ids is not None:
+        for act, ids in (("attach", [i for i in want_ids if i not in cur_ids]), ("detach", [i for i in cur_ids if i not in want_ids])):
+            if ids:
+                a = panel_api(pconn, f"clients/{urllib.parse.quote(email, safe='')}/{act}", {"inboundIds": ids})
+                if not a or not a.get("success"):
+                    return panel_msg(a)
+    return ""
+
+
+def live_links(pconn, email, host):
+    """The links the panel itself gives for a client, with the address the reseller uses. [] when it cannot be asked."""
+    a = panel_api(pconn, "clients/links/" + urllib.parse.quote(email, safe=""), None)
+    out = []
+    own = {}
+    for r in pconn.execute("SELECT port, stream_settings FROM inbounds").fetchall():
+        own[int(r["port"] or 0)] = bool((safe_json_loads(r["stream_settings"], {}) or {}).get("externalProxy"))
+    for u in (a or {}).get("obj") or []:
+        if not isinstance(u, str) or not u:
+            continue
+        if u.startswith("vmess://"):
+            try:
+                v = json.loads(base64.b64decode(u[8:]))
+            except ValueError:
+                continue
+            if own.get(int(v.get("port") or 0)) is False:
+                v["add"] = host.strip("[]")
+            u = "vmess://" + base64.b64encode(json.dumps(v, ensure_ascii=False).encode()).decode()
+        else:
+            m = re.search(r"@(\[[^\]]+\]|[^:/?#@]+):(\d+)", u)
+            if m and own.get(int(m.group(2))) is False:
+                u = u[:m.start(1)] + host + u[m.end(1):]
+        out.append(u)
+    return out
+
+
+def live_emails(pconn, act, emails):
+    """bulkEnable / bulkDisable / bulkDel / resetTraffic. True when the panel did it."""
+    if not emails:
+        return False
+    if act == "resetTraffic":
+        a = panel_api(pconn, "clients/resetTraffic/" + urllib.parse.quote(emails[0], safe=""), {})
+    else:
+        a = panel_api(pconn, "clients/" + act, dict({"emails": list(emails)}, **({"keepTraffic": False} if act == "bulkDel" else {})))
+    return bool(a and a.get("success"))
+
+
+def shared_password(settings_list, wanted):
+    """A client has one password for all its inbounds. Shadowsocks 2022 wants a key of a fixed length, any other protocol takes it too."""
+    need = 0
+    for so in settings_list:
+        m = str((so or {}).get("method") or "")
+        if m.startswith("2022-blake3-"):
+            need = need or (16 if "aes-128" in m else 32)
+    if not need:
+        return wanted
+    try:
+        if len(base64.b64decode(str(wanted or ""), validate=True)) == need:
+            return wanted
+    except ValueError:
+        pass
+    return base64.b64encode(os.urandom(need)).decode("ascii")
 
 
 def fetch_panel_inbounds(pconn):
@@ -680,7 +951,7 @@ def compute_reseller_metrics(rconn, pconn, res_row):
         (rid,),
     ).fetchall()
 
-    ct_map, inb_map, client_cfg_map = {}, {}, {}
+    ct_map, inb_map, client_cfg_map, extra = {}, {}, {}, {}
     if pconn:
         try:
             ct_cols = {r[1] for r in pconn.execute("PRAGMA table_info(client_traffics)").fetchall()}
@@ -690,6 +961,11 @@ def compute_reseller_metrics(rconn, pconn, res_row):
         except Exception:
             pass
         email_inb_ids = {}
+        try:
+            for x in pconn.execute("SELECT email, limit_hwid, group_name FROM clients").fetchall():
+                extra[str(x["email"])] = (int(x["limit_hwid"] or 0), str(x["group_name"] or ""))
+        except sqlite3.Error:
+            pass
         try:
             for ir in pconn.execute("SELECT id, port, protocol, remark, enable, settings, stream_settings, tag FROM inbounds").fetchall():
                 inb_map[int(ir["id"])] = ir
@@ -750,8 +1026,8 @@ def compute_reseller_metrics(rconn, pconn, res_row):
             "subId": str(cl_cfg.get("subId") or rc["sub_id"] or ""),
             "enable": en, "online": is_online, "isExpired": is_exp, "isDepleted": is_full, "lastOnline": last_on,
             "up": up_b, "down": down_b, "used": used_b, "total": total_b, "expiryTime": exp_ms,
-            "limitIp": limit_ip, "limitHwid": int(cl_cfg.get("limitHwid") or 0),
-            "groupName": str(cl_cfg.get("groupName") or ""), "trafficReset": str(cl_cfg.get("trafficReset") or "never"),
+            "limitIp": limit_ip, "limitHwid": int(cl_cfg.get("limitHwid") or extra.get(em, (0, ""))[0]),
+            "groupName": str(cl_cfg.get("groupName") or cl_cfg.get("group") or extra.get(em, (0, ""))[1]), "trafficReset": str(cl_cfg.get("trafficReset") or "never"),
             "reset": int(cl_cfg.get("reset") or 0),
             "comment": str(cl_cfg.get("comment") or ""), "createdAt": int(rc["created_at"] or 0),
             "_inbRow": inb, "_clCfg": cl_cfg,
@@ -788,6 +1064,14 @@ def set_reseller_clients_enabled(rconn, pconn, reseller_id, enable_flag):
     for r in rows:
         by_inb.setdefault(int(r["inbound_id"]), set()).add(str(r["client_email"]))
     changed = 0
+    differ = set()
+    for inb_id, emails in by_inb.items():
+        ir = pconn.execute("SELECT settings FROM inbounds WHERE id = ?", (inb_id,)).fetchone()
+        for cl in (safe_json_loads(ir["settings"], {}).get("clients") or []) if ir else []:
+            if str(cl.get("email") or "") in emails and bool(cl.get("enable", True)) != bool(enable_flag):
+                differ.add(str(cl["email"]))
+    if differ and live_emails(pconn, "bulkEnable" if enable_flag else "bulkDisable", sorted(differ)):
+        return len(differ)
     pconn.execute("BEGIN IMMEDIATE")
     try:
         for inb_id, emails in by_inb.items():
@@ -1032,7 +1316,7 @@ def format_reseller_public(r_row, metrics):
     allowed = safe_json_loads(r_row["allowed_inbounds"], [])
     branding = sanitize_sub_branding(safe_json_loads(r_row["sub_branding"], {}), r_row)
     return {
-        "id": int(r_row["id"]), "username": str(r_row["username"]),
+        "id": int(r_row["id"]), "username": str(r_row["username"]), "slug": str(r_row["slug"] or ""),
         "displayName": str(r_row["display_name"] or r_row["username"]), "active": bool(r_row["active"]),
         "totalQuotaBytes": int(r_row["total_quota_bytes"] or 0),
         "totalQuotaGb": round(int(r_row["total_quota_bytes"] or 0) / GB_BYTES, 2),
@@ -1049,6 +1333,7 @@ def format_reseller_public(r_row, metrics):
         "autoSuspend": bool(r_row["auto_suspend"]), "note": str(r_row["note"] or ""),
         "telegram": str(r_row["telegram"] or ""), "totpEnabled": bool(r_row["totp_enabled"]),
         "subBranding": branding, "createdAt": int(r_row["created_at"] or 0),
+        "api": {k: v for k, v in api_state(r_row).items() if k in ("allowed", "enabled", "lastAt")},
     }
 
 
@@ -1427,11 +1712,10 @@ def insert_client_traffic_row(pconn, inbound_id, email, total_bytes, expiry_ms, 
 
 
 def delete_client_from_panel_db(rconn, pconn, reseller_id, inbound_id, email):
-    consumed = 0
+    consumed = sum(int(ct["up"] or 0) + int(ct["down"] or 0) for ct in pconn.execute("SELECT up, down FROM client_traffics WHERE lower(email) = lower(?)", (str(email),)).fetchall())
+    live = live_emails(pconn, "bulkDel", [str(email)])
     pconn.execute("BEGIN IMMEDIATE")
     try:
-        for ct in pconn.execute("SELECT up, down FROM client_traffics WHERE lower(email) = lower(?)", (str(email),)).fetchall():
-            consumed += int(ct["up"] or 0) + int(ct["down"] or 0)
         for ir in pconn.execute("SELECT id, settings FROM inbounds").fetchall():
             so = safe_json_loads(ir["settings"], {})
             clients = so.get("clients")
@@ -1450,7 +1734,8 @@ def delete_client_from_panel_db(rconn, pconn, reseller_id, inbound_id, email):
         rconn.execute("UPDATE resellers SET archived_used_bytes = archived_used_bytes + ? WHERE id = ?", (consumed, int(reseller_id)))
     rconn.execute("DELETE FROM reseller_clients WHERE reseller_id = ? AND lower(client_email) = lower(?)", (int(reseller_id), str(email)))
     rconn.commit()
-    trigger_xray_live_reload()
+    if not live:
+        trigger_xray_live_reload()
     return consumed
 
 
@@ -1832,12 +2117,11 @@ def delete_clients_batch_from_panel_db(rconn, pconn, reseller_id, owned_rows):
     target_emails_low = {str(r["client_email"] or "").strip().lower() for r in owned_rows if str(r["client_email"] or "").strip()}
     if not target_emails_low:
         return 0, 0
-    consumed = 0
+    consumed = sum(int(ct["up"] or 0) + int(ct["down"] or 0) for ct in pconn.execute("SELECT email, up, down FROM client_traffics").fetchall()
+                   if str(ct["email"] or "").strip().lower() in target_emails_low)
+    live = live_emails(pconn, "bulkDel", [str(r["client_email"]).strip() for r in owned_rows if str(r["client_email"] or "").strip()])
     pconn.execute("BEGIN IMMEDIATE")
     try:
-        for ct in pconn.execute("SELECT email, up, down FROM client_traffics").fetchall():
-            if str(ct["email"] or "").strip().lower() in target_emails_low:
-                consumed += int(ct["up"] or 0) + int(ct["down"] or 0)
         for ir in pconn.execute("SELECT id, settings FROM inbounds").fetchall():
             so = safe_json_loads(ir["settings"], {})
             clients = so.get("clients")
@@ -1865,7 +2149,8 @@ def delete_clients_batch_from_panel_db(rconn, pconn, reseller_id, owned_rows):
         em = str(r["client_email"] or "").strip()
         rconn.execute("DELETE FROM reseller_clients WHERE reseller_id = ? AND lower(client_email) = lower(?)", (int(reseller_id), em))
     rconn.commit()
-    trigger_xray_live_reload()
+    if not live:
+        trigger_xray_live_reload()
     return len(owned_rows), consumed
 
 
@@ -1976,6 +2261,8 @@ def admin_create(payload):
              json.dumps(allowed_inb), auto_suspend, quota_mode, note, telegram, now, now),
         )
         rid = cur.lastrowid
+        slug = new_slug(rconn)
+        rconn.execute("UPDATE resellers SET slug = ?, slug_random = 1 WHERE id = ?", (slug, rid))
         add_log(rconn, rid, "admin", "create_reseller", f"{username} | {total_gb} GB | maxClients={max_clients} | days={expiry_days}")
         # === OP_RS_ASSIGN_CREATE_START ===
         assign_res = {"assignedCount": 0, "skippedCount": 0}
@@ -1993,7 +2280,7 @@ def admin_create(payload):
                     pconn_a.close()
         # === OP_RS_ASSIGN_CREATE_END ===
         rconn.commit()
-        return {"ok": True, "id": rid, "assignedCount": assign_res.get("assignedCount", 0), "skippedCount": assign_res.get("skippedCount", 0), "message": f"Reseller '{username}' created successfully."}
+        return {"ok": True, "id": rid, "slug": slug, "username": username, "assignedCount": assign_res.get("assignedCount", 0), "skippedCount": assign_res.get("skippedCount", 0), "message": f"Reseller '{username}' created successfully."}
     finally:
         rconn.close()
 
@@ -2009,11 +2296,26 @@ def admin_update(payload):
         if not row:
             return {"ok": False, "error": "Reseller not found"}
         updates, notes = {}, []
+        if payload.get("newAddress"):
+            updates["slug"], updates["slug_random"] = new_slug(rconn), 1
+            rconn.execute("DELETE FROM reseller_sessions WHERE reseller_id = ?", (rid,))
+            notes.append("new_login_address")
+        if str(payload.get("username") or "").strip():
+            uname, uname_err = check_username(rconn, payload.get("username"), rid)
+            if uname_err:
+                return uname_err
+            if uname != str(row["username"]):
+                updates["username"] = uname
+                rconn.execute("DELETE FROM reseller_sessions WHERE reseller_id = ?", (rid,))
+                notes.append(f"username->{uname}")
         if "displayName" in payload: updates["display_name"] = str(payload["displayName"] or "").strip()[:48] or row["username"]
         if "note" in payload: updates["note"] = str(payload["note"] or "").strip()[:200]
         if "telegram" in payload: updates["telegram"] = str(payload["telegram"] or "").strip()[:64]
         if "quotaMode" in payload: updates["quota_mode"] = "allocated" if str(payload["quotaMode"]) == "allocated" else "usage"
         if "autoSuspend" in payload: updates["auto_suspend"] = 1 if payload["autoSuspend"] else 0
+        if "apiAllowed" in payload:
+            updates["api_allowed"] = 1 if payload["apiAllowed"] else 0
+            notes.append("api_open" if payload["apiAllowed"] else "api_closed")
         if "allowedInbounds" in payload and isinstance(payload["allowedInbounds"], list):
             updates["allowed_inbounds"] = json.dumps([int(x) for x in payload["allowedInbounds"] if str(x).isdigit()])
         if "maxClients" in payload and payload["maxClients"] is not None:
@@ -2086,7 +2388,7 @@ def admin_update(payload):
             m = compute_reseller_metrics(rconn, pconn, fresh)
             if fresh["active"] and not m["isExpired"] and not m["isQuotaExceeded"]:
                 set_reseller_clients_enabled(rconn, pconn, rid, True)
-        return {"ok": True, "assignedCount": assign_res.get("assignedCount", 0), "skippedCount": assign_res.get("skippedCount", 0), "unassignedCount": unassigned_cnt, "message": "Reseller updated successfully."}
+        return {"ok": True, "assignedCount": assign_res.get("assignedCount", 0), "skippedCount": assign_res.get("skippedCount", 0), "unassignedCount": unassigned_cnt, "slug": str(updates.get("slug", row["slug"]) or ""), "username": str(updates.get("username", row["username"])), "message": "Reseller updated successfully."}
     finally:
         rconn.close()
         if pconn: pconn.close()
@@ -2204,9 +2506,12 @@ def auth_login(payload):
     password = str(payload.get("password") or "")
     totp_code = str(payload.get("totpCode") or "").strip()
     ip = str(payload.get("_ip") or "0.0.0.0")
+    slug = str(payload.get("slug") or "").strip().lower()
     now = int(time.time())
     rconn = connect_reseller_db()
     try:
+        if payload.get("brandOnly"):
+            return portal_brand(rconn, slug)
         fail = rconn.execute("SELECT count, first_at FROM reseller_login_fails WHERE ip = ?", (ip,)).fetchone()
         cnt, first_at = (int(fail["count"]), int(fail["first_at"])) if fail else (0, now)
         if now - first_at > LOCKOUT_SEC:
@@ -2215,6 +2520,9 @@ def auth_login(payload):
             wait = max(1, LOCKOUT_SEC - (now - first_at))
             return {"ok": False, "error": f"Too many failed attempts. Try again in {wait}s.", "locked": True, "wait": wait}
         row = rconn.execute("SELECT * FROM resellers WHERE lower(username) = lower(?)", (username,)).fetchone()
+        # only on its own address, and nowhere else
+        if row and (not slug or str(row["slug"] or "").lower() != slug):
+            row = None
         if not row or not verify_password(password, str(row["password_hash"])):
             rconn.execute(
                 "INSERT INTO reseller_login_fails (ip, count, first_at) VALUES (?, ?, ?) ON CONFLICT(ip) DO UPDATE SET count = ?, first_at = ?",
@@ -2237,12 +2545,14 @@ def auth_login(payload):
                 rconn.commit()
                 return {"ok": False, "require2fa": True, "error": "Invalid 2FA verification code."}
         token = secrets.token_urlsafe(36)
+        # the browser keeps this key only while the page is open: opening the address again always asks for the password
+        tab_key = secrets.token_urlsafe(18)
         rconn.execute("DELETE FROM reseller_login_fails WHERE ip = ?", (ip,))
         rconn.execute("DELETE FROM reseller_sessions WHERE expires_at < ?", (now,))
-        rconn.execute("INSERT INTO reseller_sessions (token, reseller_id, ip, expires_at) VALUES (?, ?, ?, ?)", (token, int(row["id"]), ip, now + SESSION_TTL))
+        rconn.execute("INSERT INTO reseller_sessions (token, reseller_id, ip, expires_at, tab_key) VALUES (?, ?, ?, ?, ?)", (token, int(row["id"]), ip, now + SESSION_TTL, tab_key))
         add_log(rconn, int(row["id"]), str(row["username"]), "login", f"from {ip}")
         rconn.commit()
-        return {"ok": True, "_setToken": token, "username": str(row["username"]), "displayName": str(row["display_name"] or row["username"])}
+        return {"ok": True, "_setToken": token, "tabKey": tab_key, "username": str(row["username"]), "displayName": str(row["display_name"] or row["username"])}
     finally:
         rconn.close()
 
@@ -2260,15 +2570,19 @@ def auth_logout(payload):
 
 
 def resolve_reseller_session(rconn, payload):
+    if getattr(_API, "rid", None):   # a request of the API, its key is already checked
+        return rconn.execute("SELECT * FROM resellers WHERE id = ?", (_API.rid,)).fetchone()
     token = str(payload.get("_token") or "").strip()
     if not token:
         return None
     now = int(time.time())
-    sess = rconn.execute("SELECT reseller_id, expires_at FROM reseller_sessions WHERE token = ?", (token,)).fetchone()
+    sess = rconn.execute("SELECT reseller_id, expires_at, tab_key FROM reseller_sessions WHERE token = ?", (token,)).fetchone()
     if not sess or int(sess["expires_at"]) <= now:
         if sess:
             rconn.execute("DELETE FROM reseller_sessions WHERE token = ?", (token,))
             rconn.commit()
+        return None
+    if not secrets.compare_digest(str(sess["tab_key"] or "-"), str(payload.get("tabKey") or "")):
         return None
     rconn.execute("UPDATE reseller_sessions SET expires_at = ? WHERE token = ?", (now + SESSION_TTL, token))
     rconn.commit()
@@ -2444,10 +2758,41 @@ def portal_client_create(payload):
         settings = get_panel_settings(pconn)
         host = get_server_host(payload, settings)
 
+        def created_item(inb_row, cl):
+            stream = safe_json_loads(inb_row["stream_settings"], {})
+            item = {
+                "email": cl["email"], "inboundId": primary_inb_id, "inboundIds": selected_ids, "inboundCount": len(selected_ids),
+                "inboundRemark": str(inb_row["remark"] or f"Inbound #{primary_inb_id}"),
+                "port": int(inb_row["port"] or 0),
+                "protocol": str(inb_row["protocol"] or "vless").upper(),
+                "network": str(stream.get("network") or "tcp").upper(),
+                "security": str(stream.get("security") or "none").upper(),
+                "uuid": cl.get("id") or cl.get("password") or "",
+                "subId": cl["subId"], "total": client_bytes, "expiryTime": client_exp_ms,
+                "configUri": build_client_uri(inb_row, cl, host),
+                "subUrl": build_sub_url(cl["subId"], payload, settings),
+            }
+            if is_wireguard_proto(inb_row["protocol"]):
+                item["wgConf"] = build_wireguard_conf(inb_row, cl, host)
+            return item
+
+        live = live_create(pconn, specs, selected_ids, {
+            "enable": init_enable, "expiryTime": client_exp_ms, "limitIp": limit_ip, "limitHwid": limit_hwid, "reset": auto_reset_days,
+            "security": client_sec, "tgId": tg_id_int, "totalGB": client_bytes, "trafficReset": traffic_reset, "group": group_name,
+            "comment": comment_extra or f"reseller:{res_row['username']}",
+        })
+        if live and live.get("error"):
+            return {"ok": False, "error": live["error"]}
+        if live:
+            inb_row = pconn.execute("SELECT id, port, protocol, remark, settings, stream_settings, tag FROM inbounds WHERE id = ?", (primary_inb_id,)).fetchone()
+            by_mail = {str(c.get("email") or "").lower(): c for c in (safe_json_loads(inb_row["settings"], {}).get("clients") or [])}
+            for em_i, u_i, s_i, p_i, a_i in specs:
+                created_out.append(created_item(inb_row, by_mail.get(em_i.lower()) or {"email": em_i, "id": u_i, "subId": s_i, "password": p_i, "auth": a_i}))
+
         pconn.execute("BEGIN IMMEDIATE")
         try:
             inb_cache = {}
-            for iid in selected_ids:
+            for iid in ([] if live else selected_ids):
                 inb_row = pconn.execute("SELECT id, port, protocol, remark, settings, stream_settings, tag FROM inbounds WHERE id = ?", (iid,)).fetchone()
                 if not inb_row:
                     pconn.rollback()
@@ -2462,8 +2807,9 @@ def portal_client_create(payload):
                             ex_c["tgId"] = 0
                 inb_cache[iid] = (inb_row, so, clients_list, safe_json_loads(inb_row["stream_settings"], {}))
 
-            for em_i, u_i, s_i, p_i, a_i in specs:
+            for em_i, u_i, s_i, p_i, a_i in ([] if live else specs):
                 primary_item = None
+                p_i = shared_password([inb_cache[i][1] for i in selected_ids], p_i)
                 for iid in selected_ids:
                     inb_row, so, clients_list, stream = inb_cache[iid]
                     if any(str(c.get("email") or "").lower() == em_i.lower() for c in clients_list):
@@ -2486,29 +2832,16 @@ def portal_client_create(payload):
                         "comment": comment_extra or f"reseller:{res_row['username']}",
                         "created_at": now_ms, "updated_at": now_ms,
                     }
-                    if proto == "shadowsocks":
-                        new_cl["password"] = base64.b64encode(os.urandom(16)).decode("ascii")
-                    elif proto == "vless" and inferred_flow:
+                    if proto == "vless" and inferred_flow:
                         new_cl["flow"] = inferred_flow
                     clients_list.append(new_cl)
                     insert_client_traffic_row(pconn, iid, em_i, client_bytes, client_exp_ms, enable=1 if init_enable else 0)
                     sync_v3_client_upsert(pconn, iid, new_cl, up_b=0, down_b=0)
                     if iid == primary_inb_id:
-                        primary_item = {
-                            "email": em_i, "inboundId": primary_inb_id, "inboundIds": selected_ids, "inboundCount": len(selected_ids),
-                            "inboundRemark": str(inb_row["remark"] or f"Inbound #{primary_inb_id}"),
-                            "port": int(inb_row["port"] or 0),
-                            "protocol": str(inb_row["protocol"] or "vless").upper(),
-                            "network": str(stream.get("network") or "tcp").upper(),
-                            "security": str(stream.get("security") or "none").upper(),
-                            "uuid": new_cl.get("id") or new_cl.get("password") or "",
-                            "subId": s_i, "total": client_bytes, "expiryTime": client_exp_ms,
-                            "configUri": build_client_uri(inb_row, new_cl, host),
-                            "subUrl": build_sub_url(s_i, payload, settings),
-                        }
+                        primary_item = created_item(inb_row, new_cl)
                 created_out.append(primary_item)
 
-            for iid in selected_ids:
+            for iid in inb_cache:
                 _, so, clients_list, _ = inb_cache[iid]
                 so["clients"] = clients_list
                 pconn.execute("UPDATE inbounds SET settings = ? WHERE id = ?", (json.dumps(so, indent=2, ensure_ascii=False), iid))
@@ -2525,7 +2858,8 @@ def portal_client_create(payload):
             )
         add_log(rconn, rid, str(res_row["username"]), "create_client", f"{base_email} x{quantity} ({client_gb}GB, {len(selected_ids)} inb)")
         rconn.commit()
-        trigger_xray_live_reload()
+        if not live:
+            trigger_xray_live_reload()
         return {
             "ok": True,
             "createdCount": len(created_out),
@@ -2565,6 +2899,7 @@ def portal_client_update(payload):
         new_allocated_bytes = None
         new_primary_inb_id = None
         log_note = ""
+        live = False
 
         pconn.execute("BEGIN IMMEDIATE")
         try:
@@ -2585,19 +2920,27 @@ def portal_client_update(payload):
 
             if action == "toggle":
                 new_en = bool(payload.get("enable"))
-                for iid_m, so_m, t_m in matched_rows:
+                pconn.rollback()
+                live = live_emails(pconn, "bulkEnable" if new_en else "bulkDisable", [email])
+                pconn.execute("BEGIN IMMEDIATE")
+                for iid_m, so_m, t_m in ([] if live else matched_rows):
                     t_m["enable"] = new_en
                     t_m["updated_at"] = now_ms
                     pconn.execute("UPDATE inbounds SET settings = ? WHERE id = ?", (json.dumps(so_m, indent=2, ensure_ascii=False), iid_m))
-                pconn.execute("UPDATE client_traffics SET enable = ? WHERE lower(email) = lower(?)", (1 if new_en else 0, email))
-                sync_v3_client_update_fields(pconn, email, enable=new_en)
+                if not live:
+                    pconn.execute("UPDATE client_traffics SET enable = ? WHERE lower(email) = lower(?)", (1 if new_en else 0, email))
+                    sync_v3_client_update_fields(pconn, email, enable=new_en)
                 log_note = f"{email} enable={new_en}"
 
             elif action == "reset-traffic":
                 for ct in pconn.execute("SELECT up, down FROM client_traffics WHERE lower(email) = lower(?)", (email,)).fetchall():
                     archived_delta += int(ct["up"] or 0) + int(ct["down"] or 0)
-                pconn.execute("UPDATE client_traffics SET up = 0, down = 0 WHERE lower(email) = lower(?)", (email,))
-                sync_v3_client_update_fields(pconn, email, reset_traffic=True)
+                pconn.rollback()
+                live = live_emails(pconn, "resetTraffic", [email])
+                pconn.execute("BEGIN IMMEDIATE")
+                if not live:
+                    pconn.execute("UPDATE client_traffics SET up = 0, down = 0 WHERE lower(email) = lower(?)", (email,))
+                    sync_v3_client_update_fields(pconn, email, reset_traffic=True)
                 log_note = f"{email} reset_traffic"
 
             else:
@@ -2717,8 +3060,27 @@ def portal_client_update(payload):
                     desired_inb_ids = picked
                     new_primary_inb_id = picked[0]
 
+                cur_ids = {iid_m for iid_m, _, _ in matched_rows}
+                pconn.rollback()
+                live_cl = dict(base_cl)
                 if desired_inb_ids is not None:
-                    cur_ids = {iid_m for iid_m, _, _ in matched_rows}
+                    live_cl["password"] = shared_password([inb_by_id[i][1] for i in desired_inb_ids], live_cl.get("password"))
+                    if not live_cl.get("flow"):
+                        live_cl["flow"] = next((f for f in (inbound_flow(inb_by_id[i][0], inb_by_id[i][1]) for i in desired_inb_ids) if f), "")
+                err = live_update(pconn, email, live_cl, sorted(cur_ids), desired_inb_ids)
+                if err:
+                    return {"ok": False, "error": err}
+                live = err is not None
+                pconn.execute("BEGIN IMMEDIATE")
+                if live:
+                    if desired_inb_ids is not None:
+                        pconn.execute("UPDATE client_traffics SET inbound_id = ? WHERE lower(email) = lower(?)", (new_primary_inb_id, email))
+                elif desired_inb_ids is not None:
+                    new_pw = shared_password([inb_by_id[i][1] for i in desired_inb_ids], base_cl.get("password"))
+                    if new_pw != base_cl.get("password"):
+                        base_cl["password"] = new_pw
+                        if _table_exists(pconn, "clients"):
+                            pconn.execute("UPDATE clients SET password = ? WHERE lower(email) = lower(?)", (new_pw, email))
                     # Remove from deselected inbounds
                     for rem_id in (cur_ids - set(desired_inb_ids)):
                         _, so_r = inb_by_id[rem_id]
@@ -2763,24 +3125,25 @@ def portal_client_update(payload):
                         t_m["updated_at"] = now_ms
                         pconn.execute("UPDATE inbounds SET settings = ? WHERE id = ?", (json.dumps(so_m, indent=2, ensure_ascii=False), iid_m))
 
-                if upd_tot is not None:
+                if upd_tot is not None and not live:
                     pconn.execute("UPDATE client_traffics SET total = ? WHERE lower(email) = lower(?)", (upd_tot, email))
-                if upd_exp is not None:
+                if upd_exp is not None and not live:
                     pconn.execute("UPDATE client_traffics SET expiry_time = ? WHERE lower(email) = lower(?)", (upd_exp, email))
-                if upd_en is not None:
+                if upd_en is not None and not live:
                     pconn.execute("UPDATE client_traffics SET enable = ? WHERE lower(email) = lower(?)", (1 if upd_en else 0, email))
 
                 # Ensure v3 clients table has this client and stays 100% synced
-                if _table_exists(pconn, "clients") and not pconn.execute("SELECT id FROM clients WHERE lower(email) = lower(?)", (email,)).fetchone():
+                known = live or not _table_exists(pconn, "clients") or pconn.execute("SELECT id FROM clients WHERE lower(email) = lower(?)", (email,)).fetchone()
+                if not known:
                     sync_v3_client_upsert(pconn, new_primary_inb_id or inbound_id, base_cl)
-                else:
+                elif not live:
                     sync_v3_client_update_fields(
                         pconn, email,
                         enable=upd_en, total_bytes=upd_tot, expiry_ms=upd_exp,
                         limit_ip=upd_ip, limit_hwid=upd_hwid, group_name=upd_grp,
                         comment=upd_cm, traffic_reset=upd_tr, reset_days=upd_rst,
                     )
-                if desired_inb_ids is not None:
+                if desired_inb_ids is not None and not live:
                     sync_v3_client_inbounds_set(pconn, email, desired_inb_ids)
 
                 gb_log = f"{round((upd_tot if upd_tot is not None else cur_total_b)/GB_BYTES, 1)}GB"
@@ -2799,7 +3162,8 @@ def portal_client_update(payload):
             rconn.execute("UPDATE reseller_clients SET inbound_id = ? WHERE reseller_id = ? AND lower(client_email) = lower(?)", (new_primary_inb_id, rid, email))
         add_log(rconn, rid, str(res_row["username"]), f"client_{action}", log_note or email)
         rconn.commit()
-        trigger_xray_live_reload()
+        if not live:
+            trigger_xray_live_reload()
         return {"ok": True, "message": "Client updated successfully."}
     finally:
         rconn.close()
@@ -2890,6 +3254,8 @@ def portal_account_update(payload):
     try:
         res_row = resolve_reseller_session(rconn, payload)
         if not res_row: return {"ok": False, "_httpStatus": 401, "error": "unauthorized"}
+        if payload.get("api"):
+            return portal_api(rconn, res_row, str(payload["api"]))
         rid = int(res_row["id"])
         if not verify_password(str(payload.get("currentPassword") or ""), str(res_row["password_hash"])):
             return {"ok": False, "error": "Current password is incorrect."}
@@ -2976,18 +3342,506 @@ def portal_2fa_disable(payload):
         rconn.close()
 
 
+# ==================== API of a reseller: https://<panel>/reseller/<address>/api ====================
+# Two ways in, both with the reseller's own key and never with the password of the portal:
+#   1. as an ordinary 3x-ui panel (address, username, key as password), so ready-made sales bots can use it;
+#   2. a small JSON API under /v1 for an own bot (Authorization: Bearer <key>).
+# Only the reseller's own clients and the inbounds the owner allows are visible, and every limit of the portal applies.
+API_KEY_PREFIX = "opr_"
+API_SESSION_TTL = 24 * 3600
+API_MAX_PER_MIN = 240
+API_MAX_FAILS = 20
+_API = threading.local()       # the reseller a request of the API belongs to; cannot be set from outside
+_API_RATE = {}
+_API_LOCK = threading.Lock()
+
+
+def api_hash(key):
+    return hashlib.sha256(str(key).encode("utf-8", "replace")).hexdigest()
+
+
+def api_state(row):
+    return {
+        "allowed": bool(int(row["api_allowed"] if row["api_allowed"] is not None else 1)), "enabled": bool(row["api_hash"]) and bool(row["api_enabled"]),
+        "hasKey": bool(row["api_hash"]), "hint": str(row["api_hint"] or ""), "createdAt": int(row["api_created"] or 0),
+        "lastAt": int(row["api_last"] or 0), "lastIp": str(row["api_last_ip"] or ""), "calls": int(row["api_calls"] or 0),
+        "username": str(row["username"]), "path": f"/reseller/{row['slug']}/api",
+    }
+
+
+def portal_api(rconn, res_row, act):
+    """The «API» page of the portal: see, new key, on, off."""
+    rid, name = int(res_row["id"]), str(res_row["username"])
+    st = api_state(res_row)
+    if act not in ("state", "create", "on", "off", "delete"):
+        return {"ok": False, "error": "Unknown action."}
+    if act != "state" and not st["allowed"]:
+        return {"ok": False, "error": "API access is not enabled for your account. Contact admin."}
+    out = {}
+    if act == "create":
+        key = API_KEY_PREFIX + "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789") for _ in range(36))
+        rconn.execute("UPDATE resellers SET api_hash = ?, api_hint = ?, api_enabled = 1, api_created = ?, api_last = 0, api_last_ip = '', api_calls = 0 WHERE id = ?",
+                      (api_hash(key), key[-4:], int(time.time()), rid))
+        add_log(rconn, rid, name, "api_key", "new key")
+        out["key"] = key
+    elif act in ("on", "off"):
+        rconn.execute("UPDATE resellers SET api_enabled = ? WHERE id = ?", (1 if act == "on" else 0, rid))
+        add_log(rconn, rid, name, "api_" + act, "")
+    elif act == "delete":
+        rconn.execute("UPDATE resellers SET api_hash = '', api_hint = '', api_enabled = 0 WHERE id = ?", (rid,))
+        add_log(rconn, rid, name, "api_key", "deleted")
+    rconn.commit()
+    return dict({"ok": True, "api": api_state(rconn.execute("SELECT * FROM resellers WHERE id = ?", (rid,)).fetchone())}, **out)
+
+
+class ApiStop(Exception):
+    def __init__(self, status, error):
+        super().__init__(error)
+        self.status, self.error = status, error
+
+
+def _api_links(pconn, c, host, exact=False):
+    """A link for every inbound the client is on; for a single client as the panel itself writes them."""
+    if exact:
+        out = live_links(pconn, c["email"], host)
+        if out:
+            return out
+    out = []
+    for iid in c["inboundIds"]:
+        row = c["_inbRow"] if iid == c["inboundId"] else pconn.execute("SELECT id, port, protocol, remark, settings, stream_settings, tag FROM inbounds WHERE id = ?", (iid,)).fetchone()
+        cfg = c["_clCfg"] if iid == c["inboundId"] else next((x for x in (safe_json_loads(row["settings"], {}).get("clients") or []) if str(x.get("email") or "") == c["email"]), None) if row else None
+        u = build_client_uri(row, cfg, host) if cfg else ""
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
+def _api_client_public(pconn, c, host_payload, settings, host, exact=False):
+    """One client as /v1 shows it."""
+    inb, cfg = c["_inbRow"], c["_clCfg"]
+    now_ms = int(time.time() * 1000)
+    exp = c["expiryTime"]
+    out = {
+        "name": c["email"], "enabled": c["enable"], "online": c["online"], "expired": c["isExpired"], "finished": c["isDepleted"],
+        "totalGb": round(c["total"] / GB_BYTES, 3), "usedGb": round(c["used"] / GB_BYTES, 3),
+        "leftGb": None if c["total"] <= 0 else round(max(0, c["total"] - c["used"]) / GB_BYTES, 3),
+        "expiresAt": exp // 1000 if exp > 0 else 0, "daysLeft": None if exp == 0 else max(0, round((exp - now_ms) / 86400000, 1)) if exp > 0 else round(-exp / 86400000, 1),
+        "startsOnFirstUse": exp < 0, "limitIp": c["limitIp"], "limitDevices": c["limitHwid"], "comment": "" if c["comment"].startswith("reseller:") else c["comment"], "id": c["uuid"], "subId": c["subId"],
+        "inboundIds": c["inboundIds"], "protocol": c["protocol"].lower(), "lastOnlineAt": c["lastOnline"] // 1000 if c["lastOnline"] > 10**12 else c["lastOnline"], "createdAt": c["createdAt"],
+        "subUrl": build_sub_url(c["subId"], host_payload, settings), "links": _api_links(pconn, c, host, exact),
+    }
+    if is_wireguard_proto(inb["protocol"]):
+        out["wireguardConf"] = build_wireguard_conf(inb, cfg, host)
+    return out
+
+
+def _api_num(v, what, whole=False):
+    try:
+        n = float(v)
+        if n != n or n < 0 or n > 10**9:
+            raise ValueError
+        return int(n) if whole else n
+    except (TypeError, ValueError):
+        raise ApiStop(400, f"'{what}' must be a number of 0 or more.") from None
+
+
+class ResellerApi:
+    def __init__(self, rconn, pconn, row, payload):
+        self.r, self.p, self.row, self.pl = rconn, pconn, row, payload
+        self.rid = int(row["id"])
+        self.settings = get_panel_settings(pconn)
+        self.host = get_server_host(payload, self.settings)
+
+    # ---- shared
+    def metrics(self):
+        return compute_reseller_metrics(self.r, self.p, self.r.execute("SELECT * FROM resellers WHERE id = ?", (self.rid,)).fetchone())
+
+    def inbounds(self):
+        return get_allowed_inbounds_for_reseller(self.row, fetch_panel_inbounds(self.p))
+
+    def call(self, fn, body):
+        """A command of the portal in the name of this reseller."""
+        for k in ("_token", "_host", "_scheme", "_ip", "api"):
+            body.pop(k, None)
+        a = fn(dict(body, _host=self.pl.get("_host"), _scheme=self.pl.get("_scheme"), _ip=self.pl.get("_ip")))
+        if not a.get("ok"):
+            raise ApiStop(404 if "not found" in str(a.get("error")).lower() else 400, str(a.get("error") or "failed"))
+        return a
+
+    def find(self, name, m=None):
+        low = str(name or "").strip().lower()
+        c = next((x for x in (m or self.metrics())["clients"] if x["email"].lower() == low), None)
+        if not c:
+            raise ApiStop(404, "Client not found.")
+        return c
+
+    def show(self, name):
+        return {"ok": True, "client": _api_client_public(self.p, self.find(name), self.pl, self.settings, self.host, True)}
+
+    # ---- /v1
+    def v1(self, method, parts, q, body):
+        head = parts[0] if parts else ""
+        if head in ("", "me") and method == "GET":
+            m = self.metrics()
+            exp = int(self.row["expiry_time"] or 0)
+            return {"ok": True, "account": {
+                "username": str(self.row["username"]), "name": str(self.row["display_name"] or self.row["username"]), "expired": m["isExpired"], "expiresAt": exp // 1000,
+                "quotaGb": round(m["quotaBytes"] / GB_BYTES, 3) if m["quotaBytes"] else None, "usedGb": round(m["effectiveConsumedBytes"] / GB_BYTES, 3),
+                "leftGb": None if m["remainingBytes"] < 0 else round(m["remainingBytes"] / GB_BYTES, 3), "quotaFinished": m["isQuotaExceeded"],
+                "clients": m["clientCount"], "maxClients": int(self.row["max_clients"] or 0) or None, "online": m["onlineClientCount"]}}
+        if head == "inbounds" and method == "GET":
+            return {"ok": True, "inbounds": [{"id": i["id"], "name": i["remark"], "protocol": i["protocol"].lower(), "port": i["port"], "network": i["network"].lower(), "security": i["security"].lower()} for i in self.inbounds()]}
+        if head != "clients":
+            raise ApiStop(404, "Unknown address. See the API page of your reseller panel.")
+        name = parts[1] if len(parts) > 1 else ""
+        act = parts[2] if len(parts) > 2 else ""
+        if not name and method == "GET":
+            m = self.metrics()
+            find = (q.get("search") or [""])[0].strip().lower()
+            rows = [c for c in m["clients"] if find in c["email"].lower() or find in c["comment"].lower()]
+            off = _api_num((q.get("offset") or ["0"])[0], "offset", True)
+            lim = max(1, min(200, _api_num((q.get("limit") or ["50"])[0], "limit", True)))
+            return {"ok": True, "total": len(rows), "clients": [_api_client_public(self.p, c, self.pl, self.settings, self.host) for c in rows[off:off + lim]]}
+        if not name and method == "POST":
+            ids = body.get("inboundIds") if isinstance(body.get("inboundIds"), list) else [body["inboundId"]] if body.get("inboundId") else [i["id"] for i in self.inbounds()][:1]
+            want = str(body.get("name") or body.get("email") or "").strip()
+            if want and re.sub(r"[^A-Za-z0-9._@-]", "", want) != want:
+                raise ApiStop(400, "Client name may only have letters, numbers and . _ - @")
+            days = _api_num(body.get("days") or 0, "days", True)
+            a = self.call(portal_client_create, {
+                "email": want, "inboundIds": ids, "totalGb": _api_num(body.get("gb") or 0, "gb"), "expiryDays": days, "startAfterFirstUse": bool(body.get("startOnFirstUse")),
+                "limitIp": _api_num(body.get("limitIp") or 0, "limitIp", True), "limitHwid": _api_num(body.get("limitDevices") or 0, "limitDevices", True), "comment": str(body.get("comment") or "")})
+            return dict(self.show(a["client"]["email"]), created=True)
+        if name and not act and method == "GET":
+            return self.show(name)
+        if name and not act and method in ("PATCH", "PUT", "POST"):
+            c = self.find(name)
+            u = {"email": c["email"]}
+            for src, dst in (("gb", "totalGb"), ("addGb", "addGb")):
+                if body.get(src) is not None:
+                    u[dst] = _api_num(body[src], src)
+            if body.get("days") is not None:
+                d = _api_num(body["days"], "days", True)
+                u.update({"expiryMode": "unlimited"} if d == 0 else {"expiryMode": "first_use", "expiryDays": d} if body.get("startOnFirstUse") else {"expiryMode": "date", "expiryTime": int((time.time() + d * 86400) * 1000)})
+            elif body.get("addDays") is not None:
+                u.update(expiryMode="add_days", addDays=_api_num(body["addDays"], "addDays", True))
+            for src, dst in (("limitIp", "limitIp"), ("limitDevices", "limitHwid")):
+                if body.get(src) is not None:
+                    u[dst] = _api_num(body[src], src, True)
+            if body.get("comment") is not None:
+                u["comment"] = str(body["comment"])
+            if isinstance(body.get("inboundIds"), list):
+                u["inboundIds"] = body["inboundIds"]
+            if body.get("resetUsage"):
+                self.call(portal_client_update, {"email": c["email"], "action": "reset-traffic"})
+            if len(u) > 1:
+                self.call(portal_client_update, u)
+            if body.get("enabled") is not None:
+                self.call(portal_client_update, {"email": c["email"], "action": "toggle", "enable": bool(body["enabled"])})
+            return self.show(c["email"])
+        if name and act in ("reset", "enable", "disable") and method == "POST":
+            c = self.find(name)
+            self.call(portal_client_update, {"email": c["email"], "action": "reset-traffic"} if act == "reset" else {"email": c["email"], "action": "toggle", "enable": act == "enable"})
+            return self.show(c["email"])
+        if name and act == "newlink" and method == "POST":
+            c = self.find(name)
+            self.new_secret(c, str(uuid_mod.uuid4()), gen_rand_str(16))
+            return self.show(c["email"])
+        if name and not act and method == "DELETE":
+            c = self.find(name)
+            self.call(portal_client_delete, {"email": c["email"]})
+            return {"ok": True, "deleted": c["email"]}
+        raise ApiStop(405, "This method is not possible here.")
+
+    def new_secret(self, c, uid, pw):
+        """Another uuid / password: the old links stop working."""
+        settings = [safe_json_loads(x["settings"], {}) for x in self.p.execute(f"SELECT settings FROM inbounds WHERE id IN ({','.join('?' * len(c['inboundIds']))})", c["inboundIds"]).fetchall()]
+        cl = dict(c["_clCfg"], id=uid, password=shared_password(settings, pw), auth=gen_rand_str(20))
+        err = live_update(self.p, c["email"], cl)
+        if err or err is None:
+            raise ApiStop(502, err or "The panel does not answer.")
+        self.r.execute("UPDATE reseller_clients SET client_uuid = ? WHERE reseller_id = ? AND lower(client_email) = lower(?)", (uid, self.rid, c["email"]))
+        self.r.commit()
+
+    # ---- as a 3x-ui panel
+    def xui_rows(self, m, objects):
+        own = {}
+        for c in m["clients"]:
+            for i in c["inboundIds"]:
+                own.setdefault(i, []).append(c)
+        ok = {i["id"] for i in self.inbounds()} | set(own)
+        out = []
+        for ir in self.p.execute("SELECT * FROM inbounds ORDER BY id").fetchall():
+            iid = int(ir["id"])
+            if iid not in ok:
+                continue
+            so, st = safe_json_loads(ir["settings"], {}), safe_json_loads(ir["stream_settings"], {}) or {}
+            mine = {c["email"].lower() for c in own.get(iid, [])}
+            keep = {k: so[k] for k in ("method", "password", "network", "ivCheck", "decryption", "encryption", "version", "mtu", "address") if k in so}
+            if is_wireguard_proto(ir["protocol"]) and so.get("secretKey"):
+                keep["publicKey"] = curve25519_public_key(so["secretKey"])
+            keep["clients"] = [c for c in (so.get("clients") or []) if str(c.get("email") or "").lower() in mine]
+            if isinstance(st.get("realitySettings"), dict):   # secrets of the server are not for a reseller
+                st["realitySettings"] = {k: v for k, v in st["realitySettings"].items() if k not in ("privateKey", "mldsa65Seed")}
+            if isinstance(st.get("tlsSettings"), dict):
+                st["tlsSettings"] = {k: v for k, v in st["tlsSettings"].items() if k not in ("certificates", "echServerKeys")}
+            sn = safe_json_loads(ir["sniffing"], {}) if "sniffing" in ir.keys() else {}
+            stats = [self.xui_stat(c, iid) for c in own.get(iid, [])]
+            j = (lambda o: o) if objects else (lambda o: json.dumps(o, ensure_ascii=False))
+            out.append({"id": iid, "up": sum(s["up"] for s in stats), "down": sum(s["down"] for s in stats), "total": 0, "remark": str(ir["remark"] or ""), "enable": bool(ir["enable"]), "expiryTime": 0,
+                        "clientStats": stats, "listen": "", "port": int(ir["port"] or 0), "protocol": str(ir["protocol"]), "settings": j(keep), "streamSettings": j(st), "tag": str(ir["tag"] or ""), "sniffing": j(sn or {})})
+        return out
+
+    @staticmethod
+    def xui_stat(c, iid=None):
+        return {"id": c["inboundId"], "inboundId": iid or c["inboundId"], "enable": c["enable"], "email": c["email"], "uuid": c["uuid"], "subId": c["subId"], "up": c["up"], "down": c["down"], "allTime": c["used"],
+                "expiryTime": c["expiryTime"], "total": c["total"], "reset": c["reset"], "lastOnline": c["lastOnline"]}
+
+    def by_key(self, key, m=None):
+        """The client a bot means: its uuid, password or name."""
+        for c in (m or self.metrics())["clients"]:
+            cfg = c["_clCfg"]
+            if key and key in (cfg.get("id"), cfg.get("password"), cfg.get("auth"), c["email"]):
+                return c
+        raise ApiStop(200, "client not found")
+
+    def xui_add(self, ids, cl):
+        name = str(cl.get("email") or "").strip()
+        if re.sub(r"[^A-Za-z0-9._@-]", "", name) != name or len(name) < 2:
+            raise ApiStop(200, "Client name may only have letters, numbers and . _ - @")
+        exp = int(cl.get("expiryTime") or 0)
+        b = {"email": name, "inboundIds": ids, "totalGb": max(0, int(cl.get("totalGB") or 0)) / GB_BYTES, "limitIp": cl.get("limitIp") or 0, "limitHwid": cl.get("limitHwid") or 0, "enable": cl.get("enable", True),
+             "tgId": cl.get("tgId") or 0, "comment": cl.get("comment") or "", "uuid": cl.get("id") or "", "password": cl.get("password") or cl.get("auth") or "", "subId": cl.get("subId") or "", "reset": cl.get("reset") or 0}
+        if exp > 0:
+            b["expiryTime"] = exp
+        elif exp < 0:
+            b.update(startAfterFirstUse=True, expiryDays=max(1, round(-exp / 86400000)))
+        self.call(portal_client_create, b)
+
+    def xui_update(self, c, new):
+        u = {"email": c["email"]}
+        if new.get("totalGB") is not None:
+            u["totalGb"] = max(0, int(new["totalGB"] or 0)) / GB_BYTES
+        if new.get("expiryTime") is not None and int(new["expiryTime"] or 0) != c["expiryTime"]:
+            e = int(new["expiryTime"] or 0)
+            u.update({"expiryMode": "unlimited"} if e == 0 else {"expiryMode": "date", "expiryTime": e} if e > 0 else {"expiryMode": "first_use", "expiryDays": max(1, round(-e / 86400000))})
+        for k in ("limitIp", "limitHwid", "comment", "reset"):
+            if new.get(k) is not None:
+                u[k] = new[k]
+        if new.get("enable") is not None and bool(new["enable"]) != c["enable"]:
+            u["enable"] = bool(new["enable"])
+        self.call(portal_client_update, u)
+        cfg = c["_clCfg"]
+        uid, pw = str(new.get("id") or cfg.get("id") or ""), str(new.get("password") or cfg.get("password") or "")
+        if (uid, pw) != (str(cfg.get("id") or ""), str(cfg.get("password") or "")):
+            self.new_secret(self.find(c["email"]), uid or str(uuid_mod.uuid4()), pw)
+
+    def xui(self, method, path, body, objects):
+        good = lambda obj=None: {"success": True, "msg": "", "obj": obj}
+        only = "This is a reseller account: inbounds are made by the owner of the server. Use plans on a shared port."
+        p = re.sub(r"^(?:panel/api/inbounds|panel/inbound|xui/api/inbounds|xui/inbound)(?=/|$)", "inbounds", path, flags=re.I)
+        p = re.sub(r"^panel/api/", "", p)
+        x = [urllib.parse.unquote(s) for s in p.split("/") if s]
+        a = x[1] if len(x) > 1 else ""
+        if x[:1] == ["inbounds"]:
+            if a in ("", "list", "options"):
+                return good(self.xui_rows(self.metrics(), objects))
+            if a == "get" and len(x) > 2:
+                row = next((r for r in self.xui_rows(self.metrics(), objects) if str(r["id"]) == x[2]), None)
+                return good(row) if row else {"success": False, "msg": "inbound not found", "obj": None}
+            if a in ("getClientTraffics", "getClientTrafficsById") and len(x) > 2:
+                try:
+                    return good(self.xui_stat(self.by_key(x[2]))) if a == "getClientTraffics" else good([self.xui_stat(self.by_key(x[2]))])
+                except ApiStop:
+                    return good(None)
+            if a in ("onlines", "lastOnline"):
+                cs = self.metrics()["clients"]
+                return good([c["email"] for c in cs if c["online"]] if a == "onlines" else {c["email"]: c["lastOnline"] for c in cs})
+            if a in ("clientIps", "clearClientIps"):
+                return good("No IP Record" if a == "clientIps" else None)
+            if method != "POST":
+                raise ApiStop(404, "not found")
+            if a == "addClient":
+                for cl in safe_json_loads(str(body.get("settings") or "") if not isinstance(body.get("settings"), dict) else json.dumps(body["settings"]), {}).get("clients") or []:
+                    self.xui_add([body.get("id")], cl)
+                return good()
+            if a == "updateClient" and len(x) > 2:
+                new = (safe_json_loads(str(body.get("settings") or "") if not isinstance(body.get("settings"), dict) else json.dumps(body["settings"]), {}).get("clients") or [{}])[0]
+                self.xui_update(self.by_key(x[2]), new)
+                return good()
+            if len(x) > 3 and x[2] in ("delClient", "delClientByEmail"):
+                self.call(portal_client_delete, {"email": self.by_key(x[3])["email"]})
+                return good()
+            if len(x) > 3 and x[2] == "resetClientTraffic":
+                self.call(portal_client_update, {"email": self.by_key(x[3])["email"], "action": "reset-traffic"})
+                return good()
+            return {"success": False, "msg": only, "obj": None}
+        if x[:1] == ["clients"]:   # the newer client routes of 3x-ui
+            if a in ("onlines", "lastOnline"):
+                return self.xui(method, "panel/api/inbounds/" + a, body, objects)
+            if a == "list":
+                return good([dict(c["_clCfg"], traffic=self.xui_stat(c), inboundIds=c["inboundIds"]) for c in self.metrics()["clients"]])
+            if a == "add" and method == "POST":
+                self.xui_add(body.get("inboundIds") or [], body.get("client") or {})
+                return good()
+            if len(x) > 2:
+                c = self.by_key(x[2])
+                if a == "get":
+                    return good({"client": c["_clCfg"], "inboundIds": c["inboundIds"], "traffic": self.xui_stat(c)})
+                if a == "traffic":
+                    return good(self.xui_stat(c))
+                if a == "links":
+                    return good(_api_links(self.p, c, self.host, True))
+                if method == "POST" and a == "update":
+                    self.xui_update(c, body)
+                    return good()
+                if method == "POST" and a == "del":
+                    self.call(portal_client_delete, {"email": c["email"]})
+                    return good()
+                if method == "POST" and a == "resetTraffic":
+                    self.call(portal_client_update, {"email": c["email"], "action": "reset-traffic"})
+                    return good()
+                if a in ("ips", "clearIps"):
+                    return good("No IP Record" if a == "ips" else None)
+        if p in ("server/status", "panel/server/status"):
+            return good({"cpu": 0, "mem": {"current": 0, "total": 1}, "xray": {"state": "running", "errorMsg": "", "version": "26"}, "uptime": 0})
+        raise ApiStop(404, "not found")
+
+
+def _api_rate(rid):
+    now = time.time()
+    with _API_LOCK:
+        at, n = _API_RATE.get(rid, (now, 0))
+        if now - at >= 60:
+            at, n = now, 0
+        _API_RATE[rid] = (at, n + 1)
+        return n + 1 <= API_MAX_PER_MIN
+
+
+def _api_sign(row, exp, v3):
+    return hmac.new(str(row["api_hash"]).encode(), f"{row['id']}.{exp}.{v3}".encode(), hashlib.sha256).hexdigest()
+
+
+def api_http(method, slug, path, query, headers, raw, ip, host, scheme):
+    """One request of the API → (status, headers, body)."""
+    path = path.strip("/")
+    v1 = path == "v1" or path.startswith("v1/")
+    h = {str(k).lower(): str(v) for k, v in headers.items()}
+    out = [("Cache-Control", "no-store"), ("X-Robots-Tag", "noindex, nofollow")]
+
+    def reply(status, obj, more=()):
+        return status, [("Content-Type", "application/json; charset=utf-8")] + out + list(more), json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+    def refuse(status, text):
+        return reply(status, {"ok": False, "error": text} if v1 else {"success": False, "msg": text, "obj": None})
+
+    ctype = h.get("content-type", "").lower()
+    body = {}
+    if raw:
+        if "json" in ctype or raw.lstrip()[:1] == b"{":
+            body = safe_json_loads(raw.decode("utf-8", "replace"), None)
+            if not isinstance(body, dict):
+                return refuse(400, "The body must be a JSON object.")
+        elif "multipart/form-data" in ctype:
+            msg = email_parser.BytesParser().parsebytes(b"Content-Type: " + h["content-type"].encode("latin-1", "replace") + b"\r\n\r\n" + raw)
+            for part in msg.get_payload() if msg.is_multipart() else []:
+                nm = part.get_param("name", header="content-disposition")
+                if nm:
+                    body[str(nm)] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        else:
+            body = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True).items()}
+    rconn = connect_reseller_db()
+    pconn = None
+    try:
+        row = rconn.execute("SELECT * FROM resellers WHERE lower(slug) = lower(?)", (slug,)).fetchone()
+        if not row:
+            return 404, [("Content-Type", "text/plain")] + out, b"404 page not found\n"
+        st = api_state(row)
+        now = int(time.time())
+        cookie = dict(x.strip().split("=", 1) for x in h.get("cookie", "").split(";") if "=" in x)
+        if path == "csrf-token" and method == "GET":
+            return reply(200, {"success": True, "msg": "", "obj": secrets.token_urlsafe(24)})
+        fkey = "api:" + str(ip)
+        fail = rconn.execute("SELECT count, first_at FROM reseller_login_fails WHERE ip = ?", (fkey,)).fetchone()
+        fails, first = (int(fail["count"]), int(fail["first_at"])) if fail and now - int(fail["first_at"]) < LOCKOUT_SEC else (0, now)
+        if fails >= API_MAX_FAILS:
+            return refuse(429, "Too many wrong keys. Try again in a few minutes.")
+
+        def wrong(text):
+            rconn.execute("INSERT INTO reseller_login_fails (ip, count, first_at) VALUES (?, ?, ?) ON CONFLICT(ip) DO UPDATE SET count = ?, first_at = ?", (fkey, fails + 1, first, fails + 1, first))
+            rconn.commit()
+            return refuse(200 if path == "login" else 401, text)
+
+        usable = st["allowed"] and st["enabled"]
+        right = lambda k: usable and bool(k) and hmac.compare_digest(api_hash(k), str(row["api_hash"]))
+        why = "The API is switched off for this account." if not usable else "Wrong API key."
+        v3 = 0
+        if path == "login":
+            if method != "POST":
+                return refuse(405, "POST only")
+            if str(body.get("username") or "").strip().lower() != str(row["username"]).lower() or not right(str(body.get("password") or "").strip()):
+                return wrong(why if not usable else "Wrong username or API key.")
+            v3 = 1 if h.get("x-csrf-token") else 0
+            exp = now + API_SESSION_TTL
+            tok = f"{exp}.{v3}.{_api_sign(row, exp, v3)}"
+            c = f"3x-ui={tok}; Path=/; Max-Age={API_SESSION_TTL}; HttpOnly; SameSite=Lax" + ("; Secure" if scheme == "https" else "")
+            rconn.execute("DELETE FROM reseller_login_fails WHERE ip = ?", (fkey,))
+            add_log(rconn, int(row["id"]), str(row["username"]), "api_login", f"from {ip}")
+            rconn.commit()
+            return reply(200, {"success": True, "msg": "", "obj": None}, [("Set-Cookie", c)])
+        if path in ("", "logout"):
+            return reply(200, {"success": True, "msg": "Over-Panel reseller API", "obj": None})
+        given = re.sub(r"^bearer\s+", "", h.get("authorization", ""), flags=re.I).strip() or h.get("x-api-key", "").strip()
+        if given:
+            if not right(given):
+                return wrong(why)
+            v3 = 1
+        else:
+            m = re.match(r"^(\d+)\.([01])\.([0-9a-f]{64})$", cookie.get("3x-ui", ""))
+            if not (usable and m and int(m.group(1)) > now and hmac.compare_digest(m.group(3), _api_sign(row, m.group(1), m.group(2)))):
+                return refuse(401, "Send the API key: Authorization: Bearer <key>" if v1 else "login first")
+            v3 = int(m.group(2))
+        if not _api_rate(int(row["id"])):
+            return refuse(429, f"More than {API_MAX_PER_MIN} requests in a minute.")
+        rconn.execute("UPDATE resellers SET api_last = ?, api_last_ip = ?, api_calls = api_calls + 1 WHERE id = ?", (now, str(ip), int(row["id"])))
+        rconn.commit()
+        if not bool(row["active"]):
+            return refuse(403, "This reseller account is suspended.")
+        pconn = connect_panel_db(readonly=False)
+        if not pconn:
+            return refuse(503, "Panel database unavailable")
+        _API.rid = int(row["id"])
+        api = ResellerApi(rconn, pconn, row, {"_host": host, "_scheme": scheme, "_ip": ip})
+        try:
+            if v1:
+                return reply(200, api.v1(method, [urllib.parse.unquote(s) for s in path.split("/")[1:] if s], urllib.parse.parse_qs(query), body))
+            return reply(200, api.xui(method, path, body, bool(v3)))
+        except ApiStop as e:
+            text = re.sub(r"^Client name '(.+)' already exists\.$", r"Duplicate email: \1", e.error) if not v1 else e.error
+            return refuse(e.status if v1 or e.status == 404 else 200, text)
+        except (TypeError, ValueError, KeyError) as e:
+            return refuse(400, f"Bad request: {e}")
+    finally:
+        _API.rid = None
+        rconn.close()
+        if pconn:
+            pconn.close()
+# ==================== end of the API ====================
+
+
 def main():
     if len(sys.argv) < 2:
         print(json.dumps({"ok": False, "error": "Missing command"}))
         sys.exit(1)
     cmd = sys.argv[1].strip().lower()
     if cmd == "sub-brand":
-        print(json.dumps(sub_brand_lookup(sys.argv[2] if len(sys.argv) > 2 else ""), ensure_ascii=False))
+        print(json.dumps(sub_brand_lookup(sys.argv[2] if len(sys.argv) > 2 else ""), ensure_ascii=False).replace("<", "\\u003c"))
         return
     if cmd == "sub-page-data":
         sid_arg = sys.argv[2] if len(sys.argv) > 2 else ""
         host_arg = sys.argv[3] if len(sys.argv) > 3 else ""
-        print(json.dumps(sub_page_data_lookup(sid_arg, host_arg), ensure_ascii=False))
+        # this JSON is placed inside a <script> of a public page: keep a brand text from closing it
+        print(json.dumps(sub_page_data_lookup(sid_arg, host_arg), ensure_ascii=False).replace("<", "\\u003c"))
         return
     raw_in = sys.stdin.read().strip() if not sys.stdin.isatty() else ""
     payload = safe_json_loads(raw_in, {}) if raw_in else {}
