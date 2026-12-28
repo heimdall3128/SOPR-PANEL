@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ibooplay/Over-Panel/releases/latest"><img src="https://img.shields.io/github/v/release/ibooplay/Over-Panel?style=flat-square&label=release&labelColor=1b1d22&color=d6a63a" alt="Latest release"></a>
+  <a href="docs/releases/v1.6.0.md"><img src="https://img.shields.io/badge/version-1.6.0-d6a63a?style=flat-square&labelColor=1b1d22" alt="Latest release"></a>
   <a href="https://github.com/ibooplay/Over-Panel/releases"><img src="https://img.shields.io/github/downloads/ibooplay/Over-Panel/total?style=flat-square&label=downloads&labelColor=1b1d22&color=d6a63a" alt="Downloads"></a>
   <a href="https://github.com/ibooplay/Over-Panel/stargazers"><img src="https://img.shields.io/github/stars/ibooplay/Over-Panel?style=flat-square&label=stars&labelColor=1b1d22&color=d6a63a" alt="Stars"></a>
   <a href="https://t.me/OveralTeam"><img src="https://img.shields.io/badge/telegram-OveralTeam-d6a63a?style=flat-square&labelColor=1b1d22&logo=telegram&logoColor=white" alt="Telegram channel"></a>
