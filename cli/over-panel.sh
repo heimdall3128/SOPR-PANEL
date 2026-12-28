@@ -161,7 +161,7 @@ update() {
     local _rc=$?
     rm -f "$_upd_tmp"
     if [[ $_rc -eq 0 ]]; then
-        LOGI "Update is complete. Active binary: $(${xui_folder}/over-panel -v 2>/dev/null || echo unknown)"
+        LOGI "Update is complete. Installed version: $(cat ${xui_folder}/VERSION 2>/dev/null || ${xui_folder}/over-panel -v 2>/dev/null || echo unknown)"
     else
         LOGE "Update failed (exit code: $_rc)."
     fi
@@ -290,7 +290,7 @@ legacy_version() {
     local _rc=$?
     rm -f "$_leg_tmp"
     if [[ $_rc -eq 0 ]]; then
-        LOGI "Clean-switched to ${tag_version}. Active binary: $(${xui_folder}/over-panel -v 2>/dev/null || echo unknown)"
+        LOGI "Clean-switched to ${tag_version}. Installed version: $(cat ${xui_folder}/VERSION 2>/dev/null || ${xui_folder}/over-panel -v 2>/dev/null || echo unknown)"
     else
         LOGE "Failed to switch to ${tag_version} (exit code: $_rc)."
     fi
