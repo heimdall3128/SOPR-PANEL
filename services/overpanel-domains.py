@@ -85,7 +85,7 @@ def save_state(data):
 
 
 def get_panel_settings():
-    res = {"webPort": "2053", "webBasePath": "/", "subPort": "2096", "subPath": "/sub/", "subDomain": "", "webCertFile": "", "subCertFile": ""}
+    res = {"webPort": "2053", "webBasePath": "/", "subPort": "2096", "subPath": "/sub/", "subDomain": "", "webCertFile": "", "webKeyFile": "", "subCertFile": ""}
     if not os.path.isfile(PANEL_DB):
         return res
     try:
@@ -219,6 +219,7 @@ def ensure_nginx_certbot():
 
 
 def build_vhost_conf(svc, domain, ssl_ready, ps):
+    head = ""
     bp = ps["webBasePath"].rstrip("/")
     wport = ps["webPort"]
     sport = ps["subPort"]
@@ -255,6 +256,9 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
             f"        proxy_pass http://127.0.0.1:2055;\n"
             f"        proxy_set_header X-OV-Reseller 1;\n{fwd}"
             f"    }}\n"
+            f"    location = /reseller-api/portal/client/sessions {{\n"
+            f"        proxy_pass http://127.0.0.1:2055/__ov_rsessions;\n{fwd}"
+            f"    }}\n"
             f"    location /reseller-api/ {{\n"
             f"        proxy_pass {wproto}://127.0.0.1:{wport}{bp}/reseller-api/;\n"
             f"        proxy_ssl_verify off;\n{fwd}"
@@ -273,6 +277,9 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
                 "        proxy_set_header X-Forwarded-Proto $scheme;\n"
             )
             direct = f"        proxy_pass {sproto}://127.0.0.1:{sport};\n        proxy_ssl_verify off;\n{hdr}"
+            # one line for every app that fetches its subscription (read by overpanel-sessions.py)
+            head = ("log_format ov_sub_dom escape=json '{\"t\":\"$msec\",\"ip\":\"$remote_addr\",\"u\":\"$uri\",\"s\":\"$status\",\"a\":\"$http_user_agent\",'\n"
+                    "    '\"h\":\"$http_x_hwid\",\"o\":\"$http_x_device_os\",\"v\":\"$http_x_ver_os\",\"m\":\"$http_x_device_model\"}';\n\n")
             page = (
                 f"    gzip on;\n    gzip_proxied any;\n"
                 f"    location ^~ {spath} {{\n"
@@ -282,7 +289,8 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
                 f"        if ($request_method != GET) {{ set $ov_html 0; }}\n"
                 f"        error_page 418 = @ov_sub_page;\n"
                 f"        recursive_error_pages on;\n"
-                f"        if ($ov_html = 1) {{ return 418; }}\n{direct}    }}\n"
+                f"        if ($ov_html = 1) {{ return 418; }}\n"
+                f"        access_log /var/log/nginx/ov_sub.log ov_sub_dom;\n{direct}    }}\n"
                 f"    location @ov_sub_page {{\n"
                 f"        proxy_pass http://127.0.0.1:2055;\n{hdr}"
                 f"        proxy_set_header X-OV-Sub-Page 1;\n"
@@ -339,10 +347,12 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
             f"    location ~ /\\.ht {{ deny all; }}\n"
         )
     else:  # panel
+        # through the server that adds the interface (port 12054 of this nginx); the panel's own port only has the bare page
+        front = f"{'https' if ps.get('webCertFile') and ps.get('webKeyFile') else 'http'}://127.0.0.1:12054" if os.path.isfile(os.path.join(NGINX_CONF_DIR, "overpanel-online-badge.conf")) else f"{wproto}://127.0.0.1:{wport}"
         body = (
             f"    client_max_body_size 256M;\n"
             f"    location / {{\n"
-            f"        proxy_pass {wproto}://127.0.0.1:{wport};\n"
+            f"        proxy_pass {front};\n"
             f"        proxy_ssl_verify off;\n"
             f"        proxy_http_version 1.1;\n"
             f"        proxy_set_header Upgrade $http_upgrade;\n"
@@ -356,7 +366,7 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
 
     if not ssl_ready:
         return (
-            f"server {{\n"
+            f"{head}server {{\n"
             f"    listen 80;\n"
             f"{ipv6_80}"
             f"    server_name {domain};\n"
@@ -368,7 +378,7 @@ def build_vhost_conf(svc, domain, ssl_ready, ps):
     cfile = f"/etc/letsencrypt/live/{domain}/fullchain.pem"
     kfile = f"/etc/letsencrypt/live/{domain}/privkey.pem"
     return (
-        f"server {{\n"
+        f"{head}server {{\n"
         f"    listen 80;\n"
         f"{ipv6_80}"
         f"    server_name {domain};\n"
@@ -606,7 +616,7 @@ def cmd_refresh():
     st, ps, done, failed = load_state(), get_panel_settings(), [], []
     if any(cert_info(str((d or {}).get("domain") or ""))["hasSsl"] for d in st["domains"].values()):
         ensure_renew_hook()
-    for svc in ("reseller", "sub", "salesbot"):
+    for svc in ("reseller", "sub", "salesbot", "panel"):
         domain = str((st["domains"].get(svc) or {}).get("domain") or "").strip().lower()
         conf_path = os.path.join(NGINX_CONF_DIR, f"overpanel-dom-{svc}.conf")
         if not os.path.isfile(conf_path) or not DOMAIN_RE.match(domain):

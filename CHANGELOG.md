@@ -2,6 +2,20 @@
 
 All notable changes to **Over-Panel** are documented in this file.
 
+## [v1.7.0] - 2026-12-29
+- **Connections of a client:** a "!" button next to every client, in the panel and in the reseller portal, opens who was connected: device and app, IP, from when to when, the time of each day, week and month, live. The data comes from Xray's own list of online users, needs no access log and is kept for 30 days. The kind of the device (Apple, Android, Windows, Linux) is read from the first packet of its VPN connection, so a phone and a computer behind one address are told apart; app and model come from the app that updates the subscription. A reseller sees only his own clients.
+- **Limited devices:** a device that is over the user limit shows since when it is limited and a clock that runs down to the moment it is let in again: in that window, next to the name in the list, and on the subscription page.
+- **Subscription page:** rebuilt in the look of the panel, with a dial for the traffic, apps for the visitor's own device first, a drawer "connected devices" and a clear page for a link that no longer works. The addresses are shortened for customers.
+- **The old look came back until a refresh:** on a weak line the interface script arrived cut off and the bare page below it stayed. The page now waits for the script, fetches it again if it is not whole, and says so. A panel domain and connections that were opened before the redirect stood no longer get the bare page.
+- **Servers with IPv6 switched off:** nginx refused the interface file there, so the panel stayed in the bare look.
+- **Clients page:** a client on two inbounds was counted twice, online and in total. Every client counts once.
+- **Sales bot, WireGuard plans:** a plan that was saved without an inbound ended every purchase with "Invalid inbound stream settings" or "wireguard client requires a key". Such plans are put on the WireGuard inbound of their server on their own, and a new one cannot be saved without it any more. Test plans deliver the `.conf` file too.
+- **Sales bot, dedicated plans:** Trojan, and the networks httpupgrade, splithttp and kcp, could not be bought. All of them are created and connect now.
+- **Sales bot, change of protocol:** the button told owners "nothing found" since v1.6.0, and on grpc the service was lost. Both work.
+- **Login page:** a name or password filled in by the browser was white on white in the light theme.
+- **QR window:** the row with the tunnel addresses could not be read in the light theme.
+- **Xray stays up:** an outgoing connection of the server could take the port of an inbound while Xray restarted, and Xray did not start. The ports of the inbounds are reserved now.
+
 ## [v1.6.0] - 2026-12-28
 - **Look:** a calm glass design in all six themes, a floating side menu with its own search, languages and pages, new login pages for the panel, the reseller portal and the sales bot.
 - **Overview:** live state of Xray with a beating mark, rebuilt charts and tiles.

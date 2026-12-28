@@ -944,6 +944,20 @@ def _is_client_online(last_online_val, now_sec):
     return (now_sec - ts_sec) <= ONLINE_WINDOW_SEC
 
 
+def limited_clients():
+    """{client: until} of those that are limited now because of too many devices (written by overpanel-sessions.py)."""
+    try:
+        con = sqlite3.connect("file:/etc/over-panel/sessions.db?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return {}
+    try:
+        return {str(m).lower(): int(e) for m, e in con.execute("SELECT email, MAX(e) FROM ban WHERE e > ? GROUP BY email", (int(time.time()),))}
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+
+
 def compute_reseller_metrics(rconn, pconn, res_row):
     rid = int(res_row["id"])
     rc_rows = rconn.execute(
@@ -1033,6 +1047,9 @@ def compute_reseller_metrics(rconn, pconn, res_row):
             "_inbRow": inb, "_clCfg": cl_cfg,
         })
 
+    held = limited_clients()
+    for c in detailed_clients:
+        c["limitedUntil"] = held.get(c["email"].lower(), 0)
     archived = int(res_row["archived_used_bytes"] or 0)
     total_used = live_used + archived
     quota_bytes = int(res_row["total_quota_bytes"] or 0)
@@ -3168,6 +3185,19 @@ def portal_client_update(payload):
     finally:
         rconn.close()
         if pconn: pconn.close()
+
+
+def portal_client_sessions(payload, report):
+    """Who was connected with one of the own clients (called by overpanel-online-api.py, which also gives the report)."""
+    rconn = connect_reseller_db()
+    try:
+        res_row = resolve_reseller_session(rconn, payload)
+        if not res_row: return {"ok": False, "_httpStatus": 401, "error": "unauthorized"}
+        row = rconn.execute("SELECT client_email FROM reseller_clients WHERE reseller_id = ? AND client_email = ? COLLATE NOCASE", (int(res_row["id"]), str(payload.get("email") or "").strip())).fetchone()
+    finally:
+        rconn.close()
+    if not row: return {"ok": False, "_httpStatus": 404, "error": "Client not found."}
+    return report([row["client_email"]])
 
 
 def portal_client_delete(payload):

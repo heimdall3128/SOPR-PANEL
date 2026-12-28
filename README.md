@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/v1.6.0.md"><img src="https://img.shields.io/badge/version-1.6.0-d6a63a?style=flat-square&labelColor=1b1d22" alt="Latest release"></a>
+  <a href="docs/releases/v1.7.0.md"><img src="https://img.shields.io/badge/version-1.7.0-d6a63a?style=flat-square&labelColor=1b1d22" alt="Latest release"></a>
   <a href="https://github.com/ibooplay/Over-Panel/releases"><img src="https://img.shields.io/github/downloads/ibooplay/Over-Panel/total?style=flat-square&label=downloads&labelColor=1b1d22&color=d6a63a" alt="Downloads"></a>
   <a href="https://github.com/ibooplay/Over-Panel/stargazers"><img src="https://img.shields.io/github/stars/ibooplay/Over-Panel?style=flat-square&label=stars&labelColor=1b1d22&color=d6a63a" alt="Stars"></a>
   <a href="https://t.me/OveralTeam"><img src="https://img.shields.io/badge/telegram-OveralTeam-d6a63a?style=flat-square&labelColor=1b1d22&logo=telegram&logoColor=white" alt="Telegram channel"></a>
@@ -86,23 +86,22 @@ bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/updat
 | | |
 | :-- | :-- |
 | **Protocols** | VLESS (Reality, Vision, XHTTP, WebSocket, gRPC), VMess, Trojan, Shadowsocks 2022, Hysteria2, TUIC v5, WireGuard, AmneziaWG, MTProto |
-| **Clients** | Volume, days and device limits, start on first use, groups, bulk actions, a branded subscription page with QR codes |
+| **Clients** | Volume, days and device limits, start on first use, groups, bulk actions, connection history with device and IP, a branded subscription page with QR codes |
 | **Resellers** | Own portal and address, quota and deadline, two-factor login, own look for the subscription page, API for their bot |
 | **Sales bot** | Sells and renews in Telegram by card, wallet or online gateway, with a mini app, agents, discounts, tickets and backups. Also works with 3x-ui, Marzban and PasarGuard servers |
 | **Tunnels** | Over-Tun for gaming and Iran to abroad routes, direct WireGuard and AmneziaWG files, addresses per inbound |
 | **Domains and SSL** | A separate domain for the panel, portal, subscriptions and bot, with free certificates that renew on their own |
 | **Safety** | A broken inbound is switched off instead of stopping Xray, IP limits that understand tunnels, private addresses for every portal |
 
-## New in 1.6.0
+## New in 1.7.0
 
-- **New look** for every page, on desktop and phone, in all six themes.
-- **Reseller API**, so resellers can sell through their own bot.
-- **WARP page** with automatic address change and WARP+ keys.
-- **Sales bot** tested button by button. WireGuard, Reality, Shadowsocks and Hysteria services now connect, and WireGuard services sold earlier repair themselves.
-- **Xray stays up** when one inbound has a missing certificate or a wrong key.
-- **Security fix:** client names and links are no longer readable without a login. Please update.
+- **Connections of every client:** the "!" button shows device, app, IP, from when to when, and the total time, live. Resellers see it for their own clients.
+- **Limited devices** show since when they wait and a clock that runs down to the end.
+- **New subscription page** in the look of the panel, with a drawer for the connected devices.
+- **Sales bot:** WireGuard plans, dedicated plans and changing the protocol work again.
+- **No more old look** on weak connections, and no more doubled client numbers.
 
-The full list is in the [release notes](docs/releases/v1.6.0.md).
+The full list is in the [release notes](docs/releases/v1.7.0.md).
 
 ## Connect a reseller's bot
 

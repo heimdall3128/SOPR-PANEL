@@ -1246,7 +1246,7 @@ def action_rewebhook(payload):
 # The bot files are edited in place (each change is checked first and undone if anything fails), so custom
 # changes in the installed bot stay as they are. The code, the username and the password live in the database.
 # =====================================================================================================
-WEB_VER = "9"
+WEB_VER = "10"
 WEB_MARK = os.path.join(DATA_DIR, "op-web-panel.ver")
 
 WEB_MASTER_PHP = """
@@ -2488,19 +2488,21 @@ function op_order_links(array $o)
     return $l;
 }
 
-/** Free address for a new WireGuard client when the inbound also has peers that were added by hand. */
+/** Keys for a new WireGuard client, and a free address when the inbound also has peers that were added by hand. */
 function op_wg_address(array $settings)
 {
+    $k = ov_wg_gen_keypair();
+    $keys = ['privateKey' => $k['privateKey'], 'publicKey' => $k['publicKey']];   // not every panel makes them itself
     $peers = is_array($settings['peers'] ?? null) ? $settings['peers'] : [];
-    if (!$peers) return [];   // the panel picks one itself
+    if (!$peers) return $keys;   // the panel picks one itself
     $used = [];
     foreach (array_merge($peers, is_array($settings['clients'] ?? null) ? $settings['clients'] : []) as $p)
         foreach ((array)($p['allowedIPs'] ?? []) as $ip) $used[strtok((string)$ip, '/')] = true;
     for ($n = 0; $n < 4 * 254; $n++) {
         $ip = '10.0.' . intdiv($n, 254) . '.' . ($n % 254 + 1);
-        if ($n > 0 && !isset($used[$ip])) return ['allowedIPs' => [$ip . '/32']];
+        if ($n > 0 && !isset($used[$ip])) return $keys + ['allowedIPs' => [$ip . '/32']];
     }
-    return [];
+    return $keys;
 }
 
 /**
@@ -2750,7 +2752,8 @@ function op_own_gate($data)
         if (!$t || (string)$t[0]['user_id'] !== (string)$from_id) { alert('این تیکت پیدا نشد', true); exit; }
         return;
     }
-    if (!preg_match('/(?:DeleteConfig|deleteMyConfig|changeNetworkType|changeAccProtocol|ConnectionLink|renewAccount|increaseADay|increaseAVolume|switchLocation|selectPlanDayIncrease|increaseVolumePlan)(\d+)/', $data, $m)
+    if (!preg_match('/(?:changeNetworkType|changeAccProtocol)\d+_(\d+)/', $data, $m)   // the first number is the plan
+        && !preg_match('/(?:DeleteConfig|deleteMyConfig|ConnectionLink|renewAccount|increaseADay|increaseAVolume|switchLocation|selectPlanDayIncrease|increaseVolumePlan)(\d+)/', $data, $m)
         && !preg_match('/switchServer\d+_(\d+)/', $data, $m)) return;
     $o = ov_q("SELECT userid FROM orders_list WHERE id=?", 'i', (int)$m[1]);
     if (!$o || (string)$o[0]['userid'] !== (string)$from_id) { alert(ov_mv('no_order_found', 'سفارشی یافت نشد'), true); exit; }
@@ -2884,6 +2887,99 @@ function op_switch($sid, $oid)
     ov_q("UPDATE server_info SET ucount = ucount - 1 WHERE id=?", 'i', $sid);
     editText($message_id, "📍 لوکیشن سرویس <b>" . htmlspecialchars($old) . "</b> به «" . htmlspecialchars(trim($new['flag'] . ' ' . $new['title'])) . "» عوض شد.\n\nنام جدید سرویس: <code>" . htmlspecialchars($name) . "</code>\nلینک قبلی دیگر کار نمی‌کند؛ لینک جدید را از مشخصات سرویس بردارید (اگر با لینک ساب وصل می‌شوید، فقط ساب را بروز کنید).",
         json_encode(['inline_keyboard' => [[['text' => '📄 مشخصات و لینک جدید', 'callback_data' => 'orderDetails' . (int)$oid]], [['text' => $buttonValues['back_to_main'], 'callback_data' => 'mainMenu']]]]), 'HTML');
+}
+''',
+    'settings/op_own.php': r'''<?php
+/**
+ * «پلن اختصاصی»: a service with an inbound of its own. The old code writes the inbound by hand and knows only tcp, ws
+ * and grpc; everything else ended in broken JSON («invalid character '}'»), Trojan got no password, and WireGuard
+ * cannot be sold like that at all: it is a client of an inbound that is already on the panel.
+ */
+
+/** Stream settings of a new inbound. */
+function op_own_stream($net, $sec, $tls)
+{
+    $net = strtolower((string)$net);
+    $kind = ['httpupgrade' => 'httpupgrade', 'splithttp' => 'xhttp', 'xhttp' => 'xhttp', 'http' => 'xhttp', 'h2' => 'xhttp', 'kcp' => 'kcp', 'ws' => 'ws', 'grpc' => 'grpc'][$net] ?? 'tcp';   // quic and udp are gone from Xray
+    $s = ['network' => $kind, 'security' => 'none'];
+    if ($sec === 'tls' && $kind !== 'kcp') { $s['security'] = 'tls'; $s['tlsSettings'] = is_string($tls) ? (json_decode($tls) ?: new stdClass) : $tls; }
+    $none = new stdClass;
+    $s += ['httpupgrade' => ['httpupgradeSettings' => ['path' => '/', 'host' => '', 'headers' => $none]],
+        'xhttp' => ['xhttpSettings' => ['path' => '/', 'host' => '', 'mode' => 'auto']],
+        'kcp' => ['kcpSettings' => ['mtu' => 1350, 'tti' => 20, 'uplinkCapacity' => 5, 'downlinkCapacity' => 20, 'congestion' => false, 'readBufferSize' => 2, 'writeBufferSize' => 2]],
+        'ws' => ['wsSettings' => ['path' => '/', 'host' => '', 'headers' => $none]],
+        'grpc' => ['grpcSettings' => ['serviceName' => '']],
+        'tcp' => ['tcpSettings' => ['header' => ['type' => 'none']]]][$kind];
+    return json_encode($s, JSON_UNESCAPED_SLASHES);
+}
+
+/** The form of a new inbound, just before it goes to the panel. */
+function op_own_inbound(array $d, $net, $sec, $tls)
+{
+    if (json_decode((string)($d['streamSettings'] ?? '')) === null || !in_array(strtolower((string)$net), ['tcp', 'ws', 'grpc'], true)) $d['streamSettings'] = op_own_stream($net, $sec, $tls);
+    if ($d['protocol'] === 'trojan' && is_array($set = json_decode((string)$d['settings'], true)) && !empty($set['clients'])) {
+        foreach ($set['clients'] as &$c) if (empty($c['password']) && !empty($c['id'])) { $c['password'] = $c['id']; unset($c['id']); }
+        unset($c, $set['decryption']);
+        $d['settings'] = json_encode($set, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+    return $d;
+}
+
+/** The WireGuard inbound of a server: [id, name, how many there are]; id 0 when there is none, null when the panel does not answer, false for Marzban. */
+function op_wg_inbound($sid)
+{
+    if ((xui_server($sid)['type'] ?? '') === 'marzban') return false;
+    $j = json_decode((string)xui_legacy((int)$sid, '/panel/inbound/list', []), true);
+    if (empty($j['success']) || !is_array($j['obj'] ?? null)) return null;
+    $wg = array_values(array_filter($j['obj'], fn($r) => strtolower((string)($r['protocol'] ?? '')) === 'wireguard'));
+    usort($wg, fn($a, $b) => [empty($a['enable']), (int)$a['id']] <=> [empty($b['enable']), (int)$b['id']]);
+    return $wg ? [(int)$wg[0]['id'], (string)$wg[0]['remark'], count($wg)] : [0, '', 0];
+}
+
+/** What is missing when a WireGuard plan has no inbound. */
+function op_wg_why($wg)
+{
+    if ($wg === null) return 'پنل این سرور جواب نداد؛ آدرس و رمز پنل را در بخش «سرورها» بررسی کنید.';
+    if (!$wg[0]) return 'روی پنل این سرور اینباند وایرگارد نیست. اول یک اینباند WireGuard در پنل بسازید، بعد پلن را ذخیره کنید.';
+    return 'این سرور ' . $wg[2] . ' اینباند وایرگارد دارد؛ یکی را از لیست اینباندها انتخاب کنید. این لیست در سربرگ «پلن اشتراکی» است.';
+}
+
+/** WireGuard plans that were saved without an inbound are put on the WireGuard inbound of their server. */
+function op_wg_plans()
+{
+    global $connection, $admin;
+    $r = $connection->query("SELECT `id`, `title`, `server_id` FROM `server_plans` WHERE `protocol` = 'wireguard' AND `inbound_id` = 0 AND `title` <> '' AND (`active` = 1 OR `step` = 10) AND `server_id` IN (SELECT `id` FROM `server_config` WHERE `type` <> 'marzban') LIMIT 50");
+    $rows = $r ? $r->fetch_all(MYSQLI_ASSOC) : [];
+    if (!$rows) return 0;
+    $f = OVERAL_DATA . '/op_wg.txt';
+    if (time() - (int)@file_get_contents($f) < 120) return 0;   // the server had none a moment ago
+    $n = 0;
+    foreach ($rows as $p) {
+        $wg = op_wg_inbound($p['server_id']);
+        if (!$wg || !$wg[0]) { @file_put_contents($f, time()); continue; }
+        $s = $connection->prepare("UPDATE `server_plans` SET `inbound_id` = ?, `type` = 'udp', `acount` = IF(`acount` < 1, 1000, `acount`) WHERE `id` = ? AND `inbound_id` = 0");
+        $s->bind_param('ii', $wg[0], $p['id']);
+        $s->execute();
+        $hit = $s->affected_rows > 0;
+        $s->close();
+        if (!$hit) continue;
+        $n++;
+        $e = fn($t) => htmlspecialchars((string)$t, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        sendMessage("🔧 <b>پلن وایرگارد اصلاح شد</b>\n\nپلن «" . $e($p['title']) . "» اینباند نداشت و خریدش خطا می‌داد. حالا روی اینباند <b>" . $e($wg[1] ?: '#' . $wg[0]) . "</b> (آیدی {$wg[0]}) است و از «پلن اشتراکی» قابل ویرایش است."
+            . ($wg[2] > 1 ? "\n\nاین سرور {$wg[2]} اینباند وایرگارد دارد؛ اگر دیگری را می‌خواهید، از پنل وب عوضش کنید." : ''), null, 'HTML', $admin);
+    }
+    return $n;
+}
+
+/** Settings of a service that keeps its network (grpc) but changes its protocol: the client gets the new secret in the right place. */
+function op_same_settings($settings, $secret, $protocol)
+{
+    $s = json_decode((string)$settings, true);
+    if (!is_array($s) || empty($s['clients'][0])) return $settings;
+    unset($s['clients'][0]['id'], $s['clients'][0]['password'], $s['clients'][0]['flow'], $s['clients'][0]['security']);
+    $s['clients'][0][$protocol === 'trojan' ? 'password' : 'id'] = $secret;
+    if ($protocol === 'vless') $s['decryption'] = 'none'; else unset($s['decryption'], $s['encryption']);
+    return json_encode($s, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 }
 ''',
 }
@@ -3030,6 +3126,15 @@ BOT_EDITS = [
     ('bot.php', '        $stmt->bind_param("si", $netType, $text);\n        $stmt->execute();\n        $stmt->close();\n\n        sendMessage("لطفا ظرفیت تعداد اکانت رو پورت مورد نظر را وارد کنید");', '        $stmt->bind_param("si", $netType, $text);\n        $stmt->execute();\n        $stmt->close();\n        if(!empty($opProto)) $connection->query("UPDATE `server_plans` SET `protocol` = \'" . $connection->real_escape_string($opProto) . "\' WHERE `active` = 0 AND `step` = 64");   // the plan takes the protocol of its inbound\n\n        sendMessage("لطفا ظرفیت تعداد اکانت رو پورت مورد نظر را وارد کنید");'),
     ('panel/plans.php', "                elseif ($net) $f['type'] = $net;", "                elseif ($net) $f['type'] = $net;\n                if ($kind === 'shared' && !empty($hit['protocol'])) $f['protocol'] = strtolower((string)$hit['protocol']);"),
     ('panel/plans.php', "active=0 AND step < 10 AND title='' AND date < ?", 'active=0 AND step <> 10 AND date < ?'),
+    ('config.php', "include_once 'settings/jdf.php';\ninclude_once 'baseInfo.php';", '@include_once __DIR__ . "/settings/op_own.php";\ninclude_once \'settings/jdf.php\';\ninclude_once \'baseInfo.php\';'),
+    ('config.php', '    if($serverType == "sanaei") $url = "$panel_url/panel/inbound/add";', '    if (function_exists(\'op_own_inbound\')) {\n        if ($protocol === \'wireguard\') return (object)[\'success\' => false, \'msg\' => op_wg_why(op_wg_inbound($server_id))];\n        $dataArr = op_own_inbound($dataArr, $netType, $security, $tlsSettings);\n    }\n    if($serverType == "sanaei") $url = "$panel_url/panel/inbound/add";'),
+    ('config.php', 'function getConnectionLink($server_id, $uniqid, $protocol, $remark, $port, $netType, $inbound_id = 0, $rahgozar = false, $customPath = false, $customPort = 0, $customSni = null) {\n', "function getConnectionLink($server_id, $uniqid, $protocol, $remark, $port, $netType, $inbound_id = 0, $rahgozar = false, $customPath = false, $customPort = 0, $customSni = null) {\n    if ($rahgozar && function_exists('op_links') && !in_array(strtolower((string)$protocol), ['vless', 'vmess', 'trojan'], true)) {\n        $op = op_links($server_id, $uniqid, $protocol, $remark, $port, $netType, $inbound_id);\n        if ($op) return $op;\n    }\n"),
+    ('bot.php', "if (($text === '/panel' || $data === 'overalWebPanel') && ov_webpanel_ok()) {", "if ((string)($data ?? '') !== '' && function_exists('op_wg_plans')) { try { op_wg_plans(); } catch (Throwable $e) { error_log('wireguard: ' . $e->getMessage()); } }\nif (($text === '/panel' || $data === 'overalWebPanel') && ov_webpanel_ok()) {"),
+    ('settings/ov_cron.php', '/* new members */\n', "if (function_exists('op_wg_plans')) { try { op_wg_plans(); } catch (Throwable $e) { error_log('wireguard: ' . $e->getMessage()); } }\n\n/* new members */\n"),
+    ('panel/plans.php', "        if ($f['inbound_id'] > 0) {\n            // the inbound must exist on the panel, and the plan takes its network type\n", "        $opNote = '';\n        if ($f['protocol'] === 'wireguard' && $f['inbound_id'] < 1 && is_file(__DIR__ . '/../settings/op_own.php')) {   // WireGuard is always sold on an inbound that is there\n            $GLOBALS['connection'] = $GLOBALS['conn'];\n            require_once __DIR__ . '/../settings/xui_compat.php';\n            require_once __DIR__ . '/../settings/op_own.php';\n            $wg = op_wg_inbound($f['server_id']);\n            if ($wg !== false) {\n                if (!$wg || $wg[2] !== 1) throw new RuntimeException(op_wg_why($wg));\n                $f['inbound_id'] = $wg[0];\n                if ($f['acount'] < 1) $f['acount'] = 1000;\n                $opNote = ' سرویس\u200cها روی اینباند وایرگارد «' . $wg[1] . '» ساخته می\u200cشوند' . ($kind === 'single' ? ' و پلن در سربرگ «پلن اشتراکی» است.' : '.');\n            }\n        }\n        if ($f['inbound_id'] > 0) {\n            // the inbound must exist on the panel, and the plan takes its network type\n"),
+    ('panel/plans.php', "flash('ok', 'پلن ذخیره شد.');", "flash('ok', 'پلن ذخیره شد.' . $opNote);"),
+    ('panel/plans.php', "flash('ok', 'پلن ساخته شد و در ربات قابل خرید است.');", "flash('ok', 'پلن ساخته شد و در ربات قابل خرید است.' . $opNote);"),
+    ('panel/plans.php', '<option>splithttp</option><option>udp</option><option>kcp</option><option>http</option><option>quic</option></select>', "<option>splithttp</option><option>kcp</option><?php if ($tab !== 'single'): ?><option>udp</option><option>http</option><option>quic</option><?php endif; ?></select>"),
 ]
 # the same change in every place of a file: (file, old, new, how often it is there)
 BOT_ALL = [
@@ -3093,6 +3198,7 @@ BOT_ALL = [
     ('bot.php', '"مدیریت سرور $cname"', '"مدیریت سرور " . op_server_name($match)', 3),
     ('config.php', "$acc_link = json_decode($order['link']) ?: [];", '$acc_link = op_order_links($order);', 2),
     ('config.php', "$settings['clients'][0]['enable'] = true;\n\n    $editedClient = $settings['clients'][$client_key];", "$settings['clients'][0]['enable'] = true;\n\n    $editedClient = $settings['clients'][0];", 2),
+    ('config.php', '            $settings = $row->settings;\n            break;\n', "            $settings = $row->settings;\n            if (isset($uniqid) && function_exists('op_same_settings')) $settings = op_same_settings($settings, $uniqid, $protocol);\n            break;\n", 2),
 ]
 # further changes end
 

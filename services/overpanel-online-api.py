@@ -310,7 +310,13 @@ def badge_version():
         build = int(os.path.getmtime(JS_PATH))
     except OSError:
         build = 0
-    return f"v{ver or '1.6.0'}-{build}"
+    return f"v{ver or '1.7.0'}-{build}"
+
+
+# one line for every app that fetches its subscription: overpanel-sessions.py takes the name of the device from it
+SUB_LOG = "/var/log/nginx/ov_sub.log"
+SUB_LOG_FORMAT = """log_format ov_sub escape=json '{"t":"$msec","ip":"$remote_addr","u":"$uri","s":"$status","a":"$http_user_agent",'
+    '"h":"$http_x_hwid","o":"$http_x_device_os","v":"$http_x_ver_os","m":"$http_x_device_model"}';"""
 
 
 def sub_page_locations(sub_path, upstream, ssl_proxy):
@@ -332,6 +338,7 @@ def sub_page_locations(sub_path, upstream, ssl_proxy):
         error_page 418 = @ov_sub_page;
         recursive_error_pages on;
         if ($ov_html = 1) {{ return 418; }}
+        access_log {SUB_LOG} ov_sub;
         proxy_pass {upstream};
 {hdr}        proxy_read_timeout 120s;
 {ssl_proxy}    }}
@@ -350,6 +357,46 @@ def sub_page_locations(sub_path, upstream, ssl_proxy):
 {ssl_proxy}    }}
     # === OP_SUB_PAGE_END ===
 """
+
+
+# The new interface is one script. On a weak line (phones) it can stop half way, and what stays is the bare page of the program
+# below it, which looks like an old version. So the page is covered until the script is there; a script that did not arrive is
+# fetched again, and only a browser that cannot run it gets the bare page. No single quotes and no dollar sign in here: it stands
+# in an nginx string, and nginx takes no parameter above 4096 characters.
+BOOT_HEAD = (
+    '(function(w,d){var l=0,f=/lang=(fa|ar)/.test(d.cookie)||/^(fa|ar)/.test(navigator.language||""),b=d.createElement("div");'
+    'try{l=localStorage.getItem("op_ui_theme_v16")=="ivory"}catch(e){}'
+    'b.id="op-boot";b.dir=f?"rtl":"ltr";'
+    'b.innerHTML="<style>#op-boot{position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;'
+    'padding:24px;text-align:center;font:500 14px/1.9 Vazirmatn,Vazir,system-ui,sans-serif;background:"+(l?"#f3f4f6;color:#414a59":"#0d0e10;color:#b4b5ae")+";opacity:0;animation:opbI .25s .6s forwards}'
+    '#op-boot i{width:32px;height:32px;border-radius:50%;border:3px solid;border-color:currentColor transparent transparent;opacity:.75;animation:opbR .9s linear infinite}'
+    '#op-boot p{margin:0;max-width:320px}#op-boot a{display:inline-block;padding:8px 20px;border-radius:12px;border:1px solid;color:inherit;text-decoration:none;font-weight:700;cursor:pointer}'
+    '@keyframes opbI{to{opacity:1}}@keyframes opbR{to{transform:rotate(360deg)}}</style><i></i><p></p>";'
+    'd.body.appendChild(b);'
+    'w.__opBoot=function(k){var p=b.querySelector("p"),a;'
+    'p.textContent=k==1?(f?"\u0627\u06cc\u0646\u062a\u0631\u0646\u062a \u0636\u0639\u06cc\u0641 \u0627\u0633\u062a\u061b \u062f\u0631 \u062d\u0627\u0644 \u062a\u0644\u0627\u0634 \u062f\u0648\u0628\u0627\u0631\u0647\u2026":"Weak connection, trying again\u2026")'
+    ':(f?"\u0635\u0641\u062d\u0647 \u06a9\u0627\u0645\u0644 \u0628\u0627\u0632 \u0646\u0634\u062f. \u0627\u06cc\u0646\u062a\u0631\u0646\u062a \u0631\u0627 \u0628\u0631\u0631\u0633\u06cc \u06a9\u0646\u06cc\u062f.":"The page did not load completely. Check your connection.");'
+    'if(k==2&&!b.querySelector("a")){b.querySelector("i").remove();a=d.createElement("a");a.textContent=f?"\u062a\u0644\u0627\u0634 \u062f\u0648\u0628\u0627\u0631\u0647":"Try again";a.onclick=function(){location.reload()};b.appendChild(a)}}'
+    '})(window,document)'
+)
+BOOT_TAIL = (
+    '(function(w,d){if(w.__opOK)return;var u="/__ov_badge.js?v=@V@",b=d.getElementById("op-boot"),s={},n=0,c;'
+    'try{s=w.sessionStorage;if(localStorage.getItem("op_bare")=="@V@")c=9}catch(e){}'
+    'c=c||+s.op_try||0;if(c>1){try{localStorage.setItem("op_bare","@V@");s.removeItem("op_try")}catch(e){}if(b)b.remove();return}'
+    'try{w.stop()}catch(e){}'
+    'function again(){if(++n>1&&w.__opBoot)w.__opBoot(1);if(n<12)setTimeout(go,Math.min(5e3,400*n));else if(w.__opBoot)w.__opBoot(2)}'
+    'function go(){fetch(u,{cache:"reload"}).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){if(t.slice(-40).indexOf("OP_END")<0)throw 0;'
+    'try{s.op_try=c+1}catch(e){}location.reload()}).catch(again)}'
+    'go()})(window,document)'
+)
+
+
+def boot_filter():
+    v = badge_version()
+    tag = '<script nonce="$ov_nonce" data-cfasync="false">'   # the page only runs scripts that carry the number of this answer
+    return (f"        set $ov_b1 '{BOOT_HEAD}';\n        set $ov_b2 '{BOOT_TAIL.replace('@V@', v)}';\n"
+            f"        sub_filter_once on;\n        sub_filter '</body>' '{tag}$ov_b1</script>"
+            f"<script data-cfasync=\"false\" src=\"/__ov_badge.js?v={v}\"></script>{tag}$ov_b2</script></body>';\n")
 
 
 def build_nginx_conf(cfg, wg_sids):
@@ -394,12 +441,12 @@ def build_nginx_conf(cfg, wg_sids):
     client_max_body_size 100m;
 
     # below the base path too, because the cookie of the login is only sent there
-    location ~ "^/(?:[^/]+/)*__ov_(?<ovk>onlines|multiplier|notes)$" {{
+    location ~ "^/(?:[^/]+/)*__ov_(?<ovk>onlines|multiplier|notes|sessions)$" {{
         proxy_pass http://127.0.0.1:{API_PORT}/__ov_$ovk$is_args$args;
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Real-IP $ov_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
         proxy_set_header X-OV-Reseller "";
         proxy_set_header X-OV-Sub-Page "";
         proxy_hide_header Cache-Control;
@@ -408,14 +455,14 @@ def build_nginx_conf(cfg, wg_sids):
     location ^~ /__ov_tun/ {{
         proxy_pass http://127.0.0.1:{API_PORT};
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Real-IP $ov_ip;
         proxy_read_timeout 600s;
         proxy_buffering off;
     }}
     location = /__ov_qr {{
         proxy_pass http://127.0.0.1:{API_PORT};
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Real-IP $ov_ip;
         add_header Cache-Control "no-store" always;
     }}
 
@@ -457,8 +504,8 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $ov_ip;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
         proxy_set_header X-OV-Reseller 1;
         client_max_body_size 256k;
         proxy_connect_timeout 3s;
@@ -470,9 +517,9 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Real-IP $ov_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
         proxy_read_timeout 120s;
 {ssl_proxy}    }}
 
@@ -480,14 +527,25 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_pass {scheme}://{listen}:{port};
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Real-IP $ov_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
         proxy_buffering off;
         proxy_read_timeout 120s;
 {ssl_proxy}    }}
 
 
+
+    # who of the reseller's customers was connected, and from where
+    location ~* "^(?:/[^/]+)?/reseller-api/portal/client/sessions$" {{
+        rewrite ^ /__ov_rsessions break;
+        proxy_pass http://127.0.0.1:{API_PORT};
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $ov_ip;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
+        client_max_body_size 8k;
+        proxy_read_timeout 30s;
+    }}
 
     # === OP_RESELLER_CLEAN_NGX_V2 ===
     location ~* "^(?:/[^/]+)?/reseller/(?:sub-preview|manifest)" {{
@@ -496,17 +554,17 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $ov_conn_upgrade;
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Real-IP $ov_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
         proxy_read_timeout 300s;
     }}
     # every reseller has an own secret address; /reseller itself and unknown addresses are answered with 404
     location ~* "^(?:/[^/]+)?/reseller(?:/.*)?$" {{
         proxy_pass http://127.0.0.1:{API_PORT};
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $ov_ip;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
         proxy_set_header X-OV-Reseller 1;
         proxy_connect_timeout 3s;
         proxy_read_timeout 60s;
@@ -519,15 +577,13 @@ def build_nginx_conf(cfg, wg_sids):
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $ov_conn_upgrade;
         proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Real-IP $ov_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $ov_proto;
         proxy_set_header Accept-Encoding "";
         proxy_read_timeout 300s;
 {ssl_proxy}
-        sub_filter_once on;
-        sub_filter '</body>' '<script src="/__ov_badge.js?v={badge_version()}"></script></body>';
-    }}
+{boot_filter()}    }}
 }}
 """
 
@@ -566,9 +622,26 @@ server {{
 }}
 """
 
-    return f"""map $http_upgrade $ov_conn_upgrade {{
+    return f"""{SUB_LOG_FORMAT}
+
+map $http_upgrade $ov_conn_upgrade {{
     default upgrade;
     ''      "";
+}}
+
+map $upstream_http_content_security_policy $ov_nonce {{
+    default "";
+    "~nonce-(?<ovn>[A-Za-z0-9+/=_-]+)" $ovn;
+}}
+
+# behind the domain of the panel (nginx of this server): the visitor and https are what that one says
+map "$remote_addr $http_x_forwarded_proto" $ov_proto {{
+    default $scheme;
+    "~^(?:127[.]0[.]0[.]1|::1) (?<ovp>https?)$" $ovp;
+}}
+map "$remote_addr $http_x_real_ip" $ov_ip {{
+    default $remote_addr;
+    "~^(?:127[.]0[.]0[.]1|::1) (?<ovi>[0-9a-fA-F.:]+)$" $ovi;
 }}
 
 # the script carries its version in the address, so a browser that has it need not ask for it again on every page
@@ -617,6 +690,22 @@ def ensure_iptables_proxy(tool, panel_port, sub_port):
     for p in (PROXY_PORT, SUB_PROXY_PORT):
         if run_cmd([tool, "-t", "filter", "-C", "OV_PANEL_IN", "-p", "tcp", "--dport", str(p), "-j", "ACCEPT"]).returncode != 0:
             run_cmd([tool, "-t", "filter", "-A", "OV_PANEL_IN", "-p", "tcp", "--dport", str(p), "-j", "ACCEPT"])
+
+
+def reset_direct(tool, panel_port):
+    """While the redirect stands, a packet for the panel's own port is from a connection that was opened when it was missing
+    (start of the server, a firewall that was reloaded). It gets the bare page again and again, so it is closed and the browser
+    opens a new one, which goes the right way. Never without the redirect: then this port is the only way in."""
+    if run_cmd(["which", tool]).returncode != 0:
+        return
+    nat = run_cmd([tool, "-t", "nat", "-S", "OV_PANEL_PROXY"])
+    ok = nat.returncode == 0 and f"--dport {panel_port} -j REDIRECT" in nat.stdout and run_cmd([tool, "-t", "nat", "-C", "PREROUTING", "-j", "OV_PANEL_PROXY"]).returncode == 0
+    cur = [l for l in run_cmd([tool, "-t", "filter", "-S", "OV_PANEL_IN"]).stdout.splitlines() if "tcp-reset" in l]
+    for l in cur:
+        if not ok or f"--dport {panel_port} " not in l:
+            run_cmd([tool, "-t", "filter", "-D", "OV_PANEL_IN"] + l.split()[2:])
+    if ok and not any(f"--dport {panel_port} " in l for l in cur):
+        run_cmd([tool, "-t", "filter", "-A", "OV_PANEL_IN", "!", "-i", "lo", "-p", "tcp", "--dport", str(panel_port), "-j", "REJECT", "--reject-with", "tcp-reset"])
 
 
 def ensure_wg_accounting(wg_ports):
@@ -870,11 +959,15 @@ def sync_proxy():
         if os.path.isfile(NGINX_CONF):
             with open(NGINX_CONF, "r", encoding="utf-8") as f:
                 old_conf = f.read()
+        if not os.path.exists("/proc/net/if_inet6"):   # IPv6 is switched off in the kernel: nginx refuses the whole file then
+            conf = re.sub(r"\n *listen \[::\]:[^\n]*", "", conf)
         if conf != old_conf:
             with open(NGINX_CONF, "w", encoding="utf-8") as f:
                 f.write(conf)
             if run_cmd(["nginx", "-t"]).returncode == 0:
                 run_cmd(["systemctl", "reload", "nginx"])
+                if os.path.isfile("/etc/nginx/conf.d/overpanel-dom-panel.conf"):   # the domain of the panel comes through this server: http or https may have changed
+                    run_cmd(["python3", "/usr/local/over-panel/overpanel-domains.py", "refresh"], timeout=60)
             else:
                 if old_conf:
                     with open(NGINX_CONF, "w", encoding="utf-8") as f:
@@ -882,6 +975,8 @@ def sync_proxy():
                 return
         ensure_iptables_proxy("iptables", cfg["port"], cfg["sub_port"])
         ensure_iptables_proxy("ip6tables", cfg["port"], cfg["sub_port"])
+        reset_direct("iptables", cfg["port"])
+        reset_direct("ip6tables", cfg["port"])
         LAST_STATE.update({
             "port": cfg["port"], "listen": cfg["listen"], "cert": cfg["cert"], "key": cfg["key"],
             "sub_port": cfg["sub_port"], "sub_path": cfg["sub_path"],
@@ -1049,9 +1144,81 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# === OV_SESSIONS_START === who was connected, from where, with which device and how long
+SESS_PY = "/usr/local/over-panel/overpanel-sessions.py"
+SESS_MOD = {"mod": None}
+SESS_LOCK = threading.Lock()
+
+
+def sessions_module():
+    with SESS_LOCK:
+        if SESS_MOD["mod"] is None:
+            spec = importlib.util.spec_from_file_location("ov_sessions", SESS_PY)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            SESS_MOD["mod"] = m
+        return SESS_MOD["mod"]
+
+
+def sessions_loop():
+    own = set()
+    try:
+        own = set(run_cmd(["hostname", "-I"]).stdout.split()) | {get_public_ip()}
+    except Exception:
+        pass
+    while True:
+        try:
+            sessions_module().loop(own)
+        except Exception as e:
+            print("sessions:", type(e).__name__, e, flush=True)
+        time.sleep(60)
+
+
+def limited_now():
+    try:
+        return sessions_module().limited()
+    except Exception:
+        return {}
+
+
+def sub_devices(sid, emails=()):
+    """What a customer sees about its own subscription (the addresses are shortened)."""
+    try:
+        return sessions_module().report(emails, sub=sid, mask=True, rows=40)
+    except Exception as e:
+        print("devices of a subscription:", type(e).__name__, e, flush=True)
+        return None
+
+
+def devices_script(d):
+    return "<script>window.__OP_DEVICES__=" + json.dumps(d, ensure_ascii=False).replace("<", "\\u003c") + ";</script>" if d else ""
+
+
+def reseller_sessions(h):
+    """The same for a customer of a reseller; the cookie and the number of the tab are checked like for every page of the portal."""
+    try:
+        payload = json.loads(h.rfile.read(min(int(h.headers.get("Content-Length") or 0), 8192)) or b"{}")
+        payload = payload if isinstance(payload, dict) else {}
+        m = re.search(r"(?:^|;\s*)op_reseller_tok=([^;]+)", h.headers.get("Cookie") or "")
+        payload["_token"] = urllib.parse.unquote(m.group(1)) if m else ""
+        res = reseller_module().portal_client_sessions(payload, sessions_module().report)
+    except (OSError, ValueError):
+        res = {"ok": False, "_httpStatus": 400, "error": "bad request"}
+    except Exception as e:
+        print("reseller sessions:", type(e).__name__, e, flush=True)
+        res = {"ok": False, "_httpStatus": 500, "error": "server error"}
+    return _ov_tm_json_reply(h, res.pop("_httpStatus", 200), res)
+# === OV_SESSIONS_END ===
+
+
 def proxy_sub_page(h):
     """Ask the panel for the page as usual (it checks the link and adds the shop's branding), then use the current page file."""
     import ssl as _ssl
+    parts = urllib.parse.urlsplit(h.path)
+    sid = urllib.parse.unquote(parts.path.rstrip("/").rsplit("/", 1)[-1])
+    if urllib.parse.parse_qs(parts.query).get("devices"):   # the open page asks again
+        d = sub_devices(sid)
+        return _ov_tm_json_reply(h, 200 if d else 503, d or {"ok": False})
     cfg = get_panel_settings()
     scheme = "https" if (cfg["sub_cert"] and cfg["sub_key"]) else "http"
     if cfg["sub_port"] == cfg["port"]:
@@ -1075,7 +1242,7 @@ def proxy_sub_page(h):
         tpl = sub_page_template()
         if "</head>" in tpl:
             m = SUB_INJECT_RE.search(body.decode("utf-8", "replace"))
-            body = (tpl.replace("</head>", m.group(1) + "</head>", 1) if m else tpl).encode("utf-8")
+            body = tpl.replace("</head>", (m.group(1) if m else "") + devices_script(sub_devices(sid)) + "</head>", 1).encode("utf-8")
     h.send_response(status)
     h.send_header("Content-Type", ctype)
     for k in ("Location", "Subscription-Userinfo", "Profile-Title", "Profile-Update-Interval", "Content-Disposition"):
@@ -1097,7 +1264,7 @@ def render_wg_sub_html(entry, sub_url, up_b, down_b, is_on):
         "remark": f"{entry['remark']}-{entry['pname']}",
         "raw": entry["uri"],
     }]
-    inject = f"<script>window.__OP_SUB_EXTRAS__={json.dumps(extras, ensure_ascii=False)};</script>"
+    inject = f"<script>window.__OP_SUB_EXTRAS__={json.dumps(extras, ensure_ascii=False)};</script>" + devices_script(sub_devices("", [entry["pname"]]))
     if os.path.isfile(SUB_PAGE_PATH):
         tpl = open(SUB_PAGE_PATH, encoding="utf-8").read()
         if "</head>" in tpl:
@@ -2044,6 +2211,38 @@ def _ov_mtg_tick():
             _ov_kx_note("mtproto", why="download")
 
 
+_OV_RES_PORTS = "/proc/sys/net/ipv4/ip_local_reserved_ports"
+
+
+def _ov_ports_tick():
+    """Linux gives outgoing connections (of a tunnel, of nginx) any free port from 32768 up. When it takes the port of an inbound
+    while Xray starts, Xray cannot listen there and does not start at all. Reserved ports are left alone; Xray may still use them."""
+    con = sqlite3.connect(DB_URI, uri=True, timeout=10.0)
+    try:
+        want = {int(p) for p, in con.execute("SELECT DISTINCT port FROM inbounds WHERE enable = 1 AND COALESCE(node_id, 0) = 0 AND port BETWEEN 1024 AND 65535")}
+    finally:
+        con.close()
+    with open("/proc/sys/net/ipv4/ip_local_port_range", encoding="ascii") as f:
+        lo, hi = (int(x) for x in f.read().split()[:2])
+    with open(_OV_RES_PORTS, encoding="ascii") as f:
+        have = set()
+        for x in f.read().strip().split(","):
+            if x:
+                a, _, b = x.partition("-")
+                have.update(range(int(a), int(b or a) + 1))
+    new = {p for p in want if lo <= p <= hi} - have
+    if not new:
+        return
+    s, out = sorted(have | new), []
+    for p in s:
+        if out and p == out[-1][1] + 1:
+            out[-1][1] = p
+        else:
+            out.append([p, p])
+    with open(_OV_RES_PORTS, "w", encoding="ascii") as f:
+        f.write(",".join(str(a) if a == b else f"{a}-{b}" for a, b in out))
+
+
 def _ov_kx_loop():
     con, last = None, None
     while True:
@@ -2053,6 +2252,10 @@ def _ov_kx_loop():
             v = con.execute("PRAGMA data_version").fetchone()[0]
             if v != last:
                 last = v
+                try:
+                    _ov_ports_tick()
+                except (OSError, ValueError):   # a container without the right to change it
+                    pass
                 if any([_ov_ss_tick(), _ov_ss_kcp(), _ov_empty_maps()]):
                     _ov_xray_reload()
                     _OV_KX["down"] = -3   # the panel needs a moment to start it with the right keys
@@ -2288,6 +2491,8 @@ class Handler(BaseHTTPRequestHandler):
             return _ov_tm_json_reply(self, 403, {"ok": False, "error": "unauthorized"})
         if path == '/__ov_multiplier':
             return _ov_tm_handle_request(self, 'POST')
+        if path == "/__ov_rsessions":
+            return reseller_sessions(self)
         if path == '/__ov_notes':
             if not _ov_tm_verify_admin(self):
                 return _ov_tm_json_reply(self, 403, {"ok": False, "error": "unauthorized"})
@@ -2309,10 +2514,19 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
         sub_path = LAST_STATE.get("sub_path") or "/sub/"
+        if LAST_STATE.get("port") is None and self.headers.get("X-OV-Sub-Page") == "1":   # asked in the first seconds after a start
+            sub_path = get_panel_settings()["sub_path"]
         # === OP_V43_TM_ROUTE_GET_START ===
         if path == "/__ov_multiplier":
             return _ov_tm_handle_request(self, "GET")
         # === OP_V43_TM_ROUTE_GET_END ===
+        if path == "/__ov_sessions":
+            if not _ov_tm_verify_admin(self):
+                return _ov_tm_json_reply(self, 403, {"ok": False, "error": "unauthorized"})
+            try:
+                return _ov_tm_json_reply(self, 200, sessions_module().report([(qs.get("email") or [""])[0]]))
+            except Exception as e:
+                return _ov_tm_json_reply(self, 500, {"ok": False, "error": str(e)})
         if path.startswith("/__ov_tun/"):
             return send_way_file(self, path)
         if path == "/__ov_qr":
@@ -2436,7 +2650,7 @@ class Handler(BaseHTTPRequestHandler):
         if not _ov_tm_verify_admin(self):   # names of the clients and their links: only for the admin
             return _ov_tm_json_reply(self, 403, {"error": "unauthorized", "byPort": {}, "clients": {}, "byPortClients": {}})
         try:
-            body = json.dumps(dict(query_status(self.headers.get("Host", "")), notes=_ov_kx_notes()), ensure_ascii=False).encode("utf-8")
+            body = json.dumps(dict(query_status(self.headers.get("Host", "")), notes=_ov_kx_notes(), limited=limited_now()), ensure_ascii=False).encode("utf-8")
             self.send_response(200)
         except Exception as e:
             body = json.dumps({"error": str(e), "byPort": {}, "clients": {}, "byPortClients": {}}).encode("utf-8")
@@ -2516,5 +2730,6 @@ if __name__ == "__main__":
     threading.Thread(target=_ov_tm_loop, daemon=True).start()
     threading.Thread(target=_ov_wp_loop, daemon=True).start()
     threading.Thread(target=_ov_kx_loop, daemon=True).start()
+    threading.Thread(target=sessions_loop, daemon=True).start()
     _ov_v65_start_ep_port_watcher()
     ThreadingHTTPServer(("127.0.0.1", API_PORT), Handler).serve_forever()

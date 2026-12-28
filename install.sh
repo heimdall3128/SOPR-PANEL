@@ -188,7 +188,7 @@ rm -f "${INSTALL_DIR}/x-ui" /usr/bin/x-ui /etc/default/x-ui 2>/dev/null || true
 
 chmod +x "${INSTALL_DIR}/over-panel" 2>/dev/null || true
 chmod +x "${INSTALL_DIR}/bin/"xray-linux-* 2>/dev/null || true
-for f in over-panel.sh over-tun.sh overtun-orchestrator.py overpanel-reseller.py overpanel-salesbot.py overpanel-iplimit.py overpanel-domains.py overpanel-direct.py universal-db-migrator.py; do
+for f in over-panel.sh over-tun.sh overtun-orchestrator.py overpanel-reseller.py overpanel-salesbot.py overpanel-iplimit.py overpanel-sessions.py overpanel-domains.py overpanel-direct.py universal-db-migrator.py; do
   if [[ -f "${INSTALL_DIR}/${f}" ]]; then
     chmod +x "${INSTALL_DIR}/${f}"
   fi
@@ -529,15 +529,16 @@ _op_get(){
 }
 _op_get "panel/ov_online_badge.js" "${OP_DIR}/ov_online_badge.js" "OP_V197_NOTES_START" 100000
 _op_get "panel/reseller_portal.html" "${OP_DIR}/reseller_portal.html" "opr_" 100000
-_op_get "panel/sub_page.html" "${OP_DIR}/sub_page.html" "__opRaw" 100000
+_op_get "panel/sub_page.html" "${OP_DIR}/sub_page.html" "op-devices" 100000
 _op_get "panel/openapi.json" "${OP_DIR}/dist/openapi.json" '"openapi"' 50000
 cp -f "${OP_DIR}/dist/openapi.json" "${OP_DIR}/openapi.json" 2>/dev/null || true
-_op_get "services/overpanel-reseller.py" "${OP_DIR}/overpanel-reseller.py" "class ResellerApi" 50000
-_op_get "services/overpanel-domains.py" "${OP_DIR}/overpanel-domains.py" "cmd_refresh" 10000
+_op_get "services/overpanel-reseller.py" "${OP_DIR}/overpanel-reseller.py" "portal_client_sessions" 50000
+_op_get "services/overpanel-domains.py" "${OP_DIR}/overpanel-domains.py" "ov_sub_dom" 10000
 _op_get "services/overpanel-iplimit.py" "${OP_DIR}/overpanel-iplimit.py" "UNTIL_ADMIN" 10000
+_op_get "services/overpanel-sessions.py" "${OP_DIR}/overpanel-sessions.py" "def report" 10000
 _op_get "services/overtun-orchestrator.py" "${OP_DIR}/overtun-orchestrator.py" "own_ip" 30000
 _op_get "services/overpanel-salesbot.py" "${OP_DIR}/overpanel-salesbot.py" "BOT_ALL" 30000
-_op_get "services/overpanel-online-api.py" "${OP_DIR}/overpanel-online-api.py" "OV_RESELLER_API_START" 20000
+_op_get "services/overpanel-online-api.py" "${OP_DIR}/overpanel-online-api.py" "OV_SESSIONS_START" 20000
 _op_get "services/overpanel-online-api.service" "${OP_DIR}/overpanel-online-api.service" "overpanel-online-api.py" 50
 _op_get "services/overpanel-direct.py" "${OP_DIR}/overpanel-direct.py" "" 10000
 _op_get "services/overpanel-smart-engine.py" "${OP_DIR}/overpanel-smart-engine.py" "" 5000
@@ -577,13 +578,13 @@ systemctl enable over-panel overpanel-online-api.service overpanel-reseller-sync
 systemctl restart overpanel-online-api.service >/dev/null 2>&1 || true
 sleep 2
 if [[ -f /etc/nginx/conf.d/overpanel-online-badge.conf ]]; then
-  sed -i 's|/__ov_badge\.js?v=[^"]*|/__ov_badge.js?v='"${LATEST_TAG:-v1.6.0}-${OP_BUST}"'|g' /etc/nginx/conf.d/overpanel-online-badge.conf 2>/dev/null || true
+  sed -i 's|/__ov_badge\.js?v=[^"]*|/__ov_badge.js?v='"${LATEST_TAG:-v1.7.0}-${OP_BUST}"'|g' /etc/nginx/conf.d/overpanel-online-badge.conf 2>/dev/null || true
   nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
 fi
 python3 "${OP_DIR}/overpanel-domains.py" refresh </dev/null >/dev/null 2>&1 || true
 [[ -f /etc/overal/config.php ]] && python3 "${OP_DIR}/overpanel-salesbot.py" private-panel </dev/null >/dev/null 2>&1 || true
 systemctl restart over-panel >/dev/null 2>&1 || true
-echo "${LATEST_TAG:-v1.6.0}" > "${OP_DIR}/VERSION" 2>/dev/null || true
+echo "${LATEST_TAG:-v1.7.0}" > "${OP_DIR}/VERSION" 2>/dev/null || true
 # === OP_V140_FULL_SYNC_END ===
 CACHE_VER="${LATEST_TAG}-$(date +%s)"
 if [[ -f /usr/local/bin/overpanel-online-api.py ]]; then
