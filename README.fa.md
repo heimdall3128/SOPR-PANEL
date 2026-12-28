@@ -43,28 +43,53 @@ bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/updat
 
 ## نگاهی به پنل
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/overview-fa.webp" alt="صفحه نمای کلی"><br><b>نمای کلی</b><br>مصرف، سرعت و اتصال‌های سرور، زنده.</td>
-    <td width="50%"><img src="docs/images/clients-fa.webp" alt="صفحه کلاینت‌ها"><br><b>کلاینت‌ها</b><br>چه کسی آنلاین است، حجم چه کسی رو به پایان است و شارژ از همان پنجره.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/inbounds-fa.webp" alt="صفحه ورودی‌ها"><br><b>ورودی‌ها</b><br>همه‌ی پورت‌ها و پروتکل‌ها، همراه آدرس تانلی که کاربر از آن وصل می‌شود.</td>
-    <td><img src="docs/images/warp-fa.webp" alt="صفحه وارپ"><br><b>وارپ</b><br>با یک کلید، کل ترافیک یا فقط سایت‌های انتخابی از کلودفلر رد می‌شود.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/resellers-fa.webp" alt="صفحه نمایندگان"><br><b>نمایندگان</b><br>هر نماینده سهمیه، اعتبار و پنل خصوصی خودش را دارد.</td>
-    <td><img src="docs/images/api-fa.webp" alt="صفحه اتصال ربات"><br><b>API نماینده</b><br>نماینده ربات فروش خودش را با یک آدرس و یک کلید وصل می‌کند.</td>
-  </tr>
-</table>
+<details>
+<summary><b>نمای کلی</b>: مصرف، سرعت و اتصال‌های سرور، زنده</summary>
+<br>
+<img src="docs/images/overview-fa.webp" alt="نمای کلی" width="100%">
+</details>
 
-همین پنل روی گوشی، کنار مینی‌اپی که مشتری‌ها داخل تلگرام می‌بینند:
+<details>
+<summary><b>کلاینت‌ها</b>: چه کسی آنلاین است، حجم چه کسی رو به پایان است و شارژ از همان پنجره</summary>
+<br>
+<img src="docs/images/clients-fa.webp" alt="کلاینت‌ها" width="100%">
+</details>
 
-<img src="docs/images/phones-fa.webp" alt="پنل و مینی‌اپ تلگرام روی گوشی" width="100%">
+<details>
+<summary><b>ورودی‌ها</b>: همه‌ی پورت‌ها و پروتکل‌ها، همراه آدرس تانلی که کاربر از آن وصل می‌شود</summary>
+<br>
+<img src="docs/images/inbounds-fa.webp" alt="ورودی‌ها" width="100%">
+</details>
 
-شش تم که یکی روشن است، و یازده زبان با پشتیبانی کامل راست‌به‌چپ:
+<details>
+<summary><b>وارپ</b>: با یک کلید، کل ترافیک یا فقط سایت‌های انتخابی از کلودفلر رد می‌شود</summary>
+<br>
+<img src="docs/images/warp-fa.webp" alt="وارپ" width="100%">
+</details>
 
-<img src="docs/images/themes.webp" alt="نمای کلی در شش تم" width="100%">
+<details>
+<summary><b>نمایندگان</b>: هر نماینده سهمیه، اعتبار و پنل خصوصی خودش را دارد</summary>
+<br>
+<img src="docs/images/resellers-fa.webp" alt="نمایندگان" width="100%">
+</details>
+
+<details>
+<summary><b>API نماینده</b>: نماینده ربات فروش خودش را با یک آدرس و یک کلید وصل می‌کند</summary>
+<br>
+<img src="docs/images/api-fa.webp" alt="API نماینده" width="100%">
+</details>
+
+<details>
+<summary><b>روی گوشی</b>: پنل، کنار مینی‌اپی که مشتری‌ها داخل تلگرام می‌بینند</summary>
+<br>
+<img src="docs/images/phones-fa.webp" alt="روی گوشی" width="100%">
+</details>
+
+<details>
+<summary><b>شش تم</b>: یکی از آن‌ها روشن است؛ یازده زبان با پشتیبانی راست‌به‌چپ</summary>
+<br>
+<img src="docs/images/themes.webp" alt="شش تم" width="100%">
+</details>
 
 ## چه کارهایی می‌کند
 

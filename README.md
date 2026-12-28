@@ -33,28 +33,53 @@ bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/updat
 
 ## A look inside
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/overview-en.webp" alt="Overview page"><br><b>Overview</b><br>Load, speed and connections of the server, live.</td>
-    <td width="50%"><img src="docs/images/clients-en.webp" alt="Clients page"><br><b>Clients</b><br>Who is online, who is about to run out, one window to charge them.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/inbounds-en.webp" alt="Inbounds page"><br><b>Inbounds</b><br>Every port and protocol, with the tunnel addresses users connect through.</td>
-    <td><img src="docs/images/warp-en.webp" alt="WARP page"><br><b>WARP</b><br>One switch sends all traffic, or only chosen sites, out through Cloudflare.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/resellers-en.webp" alt="Resellers page"><br><b>Resellers</b><br>Each one gets a quota, a deadline and a private portal.</td>
-    <td><img src="docs/images/api-en.webp" alt="Reseller API page"><br><b>Reseller API</b><br>Resellers connect their own sales bot with an address and a key.</td>
-  </tr>
-</table>
+<details>
+<summary><b>Overview</b>: load, speed and connections of the server, live</summary>
+<br>
+<img src="docs/images/overview-en.webp" alt="Overview" width="100%">
+</details>
 
-The same on a phone, next to the mini app customers get inside Telegram:
+<details>
+<summary><b>Clients</b>: who is online, who is about to run out, one window to charge them</summary>
+<br>
+<img src="docs/images/clients-en.webp" alt="Clients" width="100%">
+</details>
 
-<img src="docs/images/phones-en.webp" alt="The panel and the Telegram mini app on phones" width="100%">
+<details>
+<summary><b>Inbounds</b>: every port and protocol, with the tunnel addresses users connect through</summary>
+<br>
+<img src="docs/images/inbounds-en.webp" alt="Inbounds" width="100%">
+</details>
 
-Six themes, one of them light, and eleven languages with right-to-left support:
+<details>
+<summary><b>WARP</b>: one switch sends all traffic, or only chosen sites, out through Cloudflare</summary>
+<br>
+<img src="docs/images/warp-en.webp" alt="WARP" width="100%">
+</details>
 
-<img src="docs/images/themes.webp" alt="The overview page in all six themes" width="100%">
+<details>
+<summary><b>Resellers</b>: each one gets a quota, a deadline and a private portal</summary>
+<br>
+<img src="docs/images/resellers-en.webp" alt="Resellers" width="100%">
+</details>
+
+<details>
+<summary><b>Reseller API</b>: resellers connect their own sales bot with an address and a key</summary>
+<br>
+<img src="docs/images/api-en.webp" alt="Reseller API" width="100%">
+</details>
+
+<details>
+<summary><b>On the phone</b>: the panel, next to the mini app customers get inside Telegram</summary>
+<br>
+<img src="docs/images/phones-en.webp" alt="On the phone" width="100%">
+</details>
+
+<details>
+<summary><b>Six themes</b>: one of them light, in eleven languages with right-to-left support</summary>
+<br>
+<img src="docs/images/themes.webp" alt="Six themes" width="100%">
+</details>
 
 ## What it does
 
