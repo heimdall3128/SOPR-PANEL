@@ -2,6 +2,13 @@
 
 All notable changes to **Over-Panel** are documented in this file.
 
+## [v1.7.1] - 2026-12-29
+- **Direct download:** customers send through the tunnel of the Iran server and receive straight from the foreign server, so downloads use no traffic on the Iran server. One choice in the window "Tunnel address" fills in everything (address, port, path, REALITY or TLS) and keeps it right when the inbound is changed later. The panel checks from several cities in Iran whether the address is open, and after saving it walks the whole way once as a user would and names what is wrong.
+- **Ready XHTTP inbound:** for any other inbound, WireGuard, Hysteria and Shadowsocks included, one button makes a VLESS + XHTTP inbound beside it with the same clients and the Iran addresses entered in the window. Nobody is disconnected.
+- **Tunnel address window:** rebuilt around a live map of the way (user, Iran server, server abroad) that changes with the choice "All through Iran" or "Direct download", and turns red where a test finds the problem. A drawer "Explanations" describes both choices, what they use on the Iran server, how to switch them on and what to do when users cannot connect.
+- **Real address behind a tunnel:** with direct download the server sees the customer's own address, so the list of connections and the user limit work per person.
+- **Links:** the reseller portal and the link list of the panel left out XHTTP settings such as padding, session keys and separate download. All links carry them now.
+
 ## [v1.7.0] - 2026-12-29
 - **Connections of a client:** a "!" button next to every client, in the panel and in the reseller portal, opens who was connected: device and app, IP, from when to when, the time of each day, week and month, live. The data comes from Xray's own list of online users, needs no access log and is kept for 30 days. The kind of the device (Apple, Android, Windows, Linux) is read from the first packet of its VPN connection, so a phone and a computer behind one address are told apart; app and model come from the app that updates the subscription. A reseller sees only his own clients.
 - **Limited devices:** a device that is over the user limit shows since when it is limited and a clock that runs down to the moment it is let in again: in that window, next to the name in the list, and on the subscription page.

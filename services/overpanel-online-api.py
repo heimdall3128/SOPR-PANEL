@@ -310,7 +310,7 @@ def badge_version():
         build = int(os.path.getmtime(JS_PATH))
     except OSError:
         build = 0
-    return f"v{ver or '1.7.0'}-{build}"
+    return f"v{ver or '1.7.1'}-{build}"
 
 
 # one line for every app that fetches its subscription: overpanel-sessions.py takes the name of the device from it
@@ -441,8 +441,9 @@ def build_nginx_conf(cfg, wg_sids):
     client_max_body_size 100m;
 
     # below the base path too, because the cookie of the login is only sent there
-    location ~ "^/(?:[^/]+/)*__ov_(?<ovk>onlines|multiplier|notes|sessions)$" {{
+    location ~ "^/(?:[^/]+/)*__ov_(?<ovk>onlines|multiplier|notes|sessions|split)$" {{
         proxy_pass http://127.0.0.1:{API_PORT}/__ov_$ovk$is_args$args;
+        proxy_read_timeout 180s;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $ov_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1089,6 +1090,60 @@ def reseller_module():
         return RESELLER_MOD["mod"]
 
 
+DIRECT_MOD = {"key": None, "mod": None}
+
+
+def direct_module():
+    p = os.path.join(os.path.dirname(RESELLER_PY), "overpanel-direct.py")
+    st = os.stat(p)
+    key = (st.st_mtime_ns, st.st_size)
+    with RESELLER_MOD_LOCK:
+        if DIRECT_MOD["key"] != key:
+            spec = importlib.util.spec_from_file_location("ov_direct", p)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            DIRECT_MOD.update(key=key, mod=m)
+        return DIRECT_MOD["mod"]
+
+
+def panel_call(path, body):
+    """The panel's own API, asked from here."""
+    m = reseller_module()
+    conn = m.connect_panel_db()
+    try:
+        return m.panel_api(conn, path, body)
+    finally:
+        conn.close()
+
+
+def split_request(h):
+    """Separate download of an XHTTP inbound: {"act": "state" | "save" | "reach" | "test" | "port" | "make", …}"""
+    if not _ov_tm_verify_admin(h) or h.headers.get("X-Requested-With") != "XMLHttpRequest":   # no other site can send this header
+        return _ov_tm_json_reply(h, 403, {"ok": False, "error": "unauthorized"})
+    try:
+        q = json.loads(h.rfile.read(min(int(h.headers.get("Content-Length") or 0), 20000)) or b"{}")
+        d, act = direct_module(), q.get("act")
+        if act == "state":
+            a = d.split_state(int(q.get("inboundId") or 0))
+        elif act == "save":
+            a = d.split_save(q)
+        elif act == "reach":
+            host = str(q.get("address") or "").strip().strip("[]")
+            a = d.reach_from_iran(host, int(q.get("port") or 0)) if d.HOST_RX.match(host) else {"ok": False, "error": "address"}
+        elif act == "test":
+            a = d.split_test(int(q.get("inboundId") or 0))
+        elif act == "port":
+            a = {"ok": True, "port": d.split_port()}
+        elif act == "make":
+            a = d.split_make(q, panel_call)
+        else:
+            a = {"ok": False, "error": "Unknown request"}
+        return _ov_tm_json_reply(h, 200, a)
+    except Exception as e:
+        print("split:", type(e).__name__, e, flush=True)
+        return _ov_tm_json_reply(h, 200, {"ok": False, "error": str(e)[:200]})
+
+
 def reseller_api(h):
     """True when the request was one for the API of a reseller (and is answered)."""
     if h.headers.get("X-OV-Reseller") != "1":
@@ -1617,6 +1672,7 @@ def _ov_build_ep_links_for_email(email):
                     hval = ns.get("host") or (ns.get("headers") or {}).get("Host") or (ns.get("headers") or {}).get("host")
                     if hval: params.append(("host", str(hval)))
                     if ns.get("mode"): params.append(("mode", str(ns["mode"])))
+                    if net in ("xhttp", "splithttp") and reseller_module().xhttp_extra(ns): params.append(("extra", reseller_module().xhttp_extra(ns)))
                 elif net == "grpc":
                     gs = ss.get("grpcSettings") or {}
                     if gs.get("serviceName"): params.append(("serviceName", str(gs["serviceName"])))
@@ -1659,7 +1715,7 @@ def _ov_build_ep_links_for_email(email):
                 uri = f"{proto}://{_ov_q(cred, safe='')}@{host_fmt}:{eport}?{_ov_ue(params)}#{_ov_q(frag, safe='')}"
 
             elif proto == "vmess" and c_uuid:
-                ws = ss.get("wsSettings") or ss.get("grpcSettings") or {}
+                ws = ss.get(f"{net}Settings") or {}
                 tls = ss.get("tlsSettings") or {}
                 obj = {
                     "v": "2", "ps": frag, "add": dest, "port": str(eport),
@@ -1669,6 +1725,8 @@ def _ov_build_ep_links_for_email(email):
                     "tls": "tls" if sec == "tls" else "",
                     "sni": str(tls.get("serverName") or "")
                 }
+                if net in ("xhttp", "splithttp"):
+                    obj.update(mode=str(ws.get("mode") or "auto"), **_ov_json.loads(reseller_module().xhttp_extra(ws) or "{}"))
                 uri = "vmess://" + _ov_b64.b64encode(_ov_json.dumps(obj, ensure_ascii=False).encode("utf-8")).decode("ascii")
 
             elif proto == "shadowsocks":
@@ -2493,6 +2551,8 @@ class Handler(BaseHTTPRequestHandler):
             return _ov_tm_handle_request(self, 'POST')
         if path == "/__ov_rsessions":
             return reseller_sessions(self)
+        if path == "/__ov_split":
+            return split_request(self)
         if path == '/__ov_notes':
             if not _ov_tm_verify_admin(self):
                 return _ov_tm_json_reply(self, 403, {"ok": False, "error": "unauthorized"})
@@ -2684,6 +2744,7 @@ def _ov_v65_start_ep_port_watcher():
                         if was and port and was != port:
                             _ov_ep_follow(iid, was, port)
                     seen = now
+                    direct_module().split_sync()
             except sqlite3.Error:
                 con = None
             except Exception:

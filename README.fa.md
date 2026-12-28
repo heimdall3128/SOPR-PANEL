@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/v1.7.0.md"><img src="https://img.shields.io/badge/version-1.7.0-d6a63a?style=flat-square&labelColor=1b1d22" alt="آخرین نسخه"></a>
+  <a href="docs/releases/v1.7.1.md"><img src="https://img.shields.io/badge/version-1.7.1-d6a63a?style=flat-square&labelColor=1b1d22" alt="آخرین نسخه"></a>
   <a href="https://github.com/ibooplay/Over-Panel/releases"><img src="https://img.shields.io/github/downloads/ibooplay/Over-Panel/total?style=flat-square&label=downloads&labelColor=1b1d22&color=d6a63a" alt="دانلودها"></a>
   <a href="https://github.com/ibooplay/Over-Panel/stargazers"><img src="https://img.shields.io/github/stars/ibooplay/Over-Panel?style=flat-square&label=stars&labelColor=1b1d22&color=d6a63a" alt="ستاره‌ها"></a>
   <a href="https://t.me/OveralTeam"><img src="https://img.shields.io/badge/telegram-OveralTeam-d6a63a?style=flat-square&labelColor=1b1d22&logo=telegram&logoColor=white" alt="کانال تلگرام"></a>
@@ -103,15 +103,16 @@ bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/updat
 | **دامنه و SSL** | دامنه‌ی جدا برای پنل، نمایندگی، اشتراک و ربات، با گواهی رایگان که خودش تمدید می‌شود |
 | **پایداری و امنیت** | ورودی خراب خاموش می‌شود و Xray روشن می‌ماند، محدودیت IP سازگار با تانل، آدرس خصوصی برای هر پنل |
 
-## تازه‌های ۱.۷.۰
+## تازه‌های ۱.۷
 
+- **دانلود مستقیم برای تانل (۱.۷.۱):** آپلود از سرور ایران، دانلود مستقیم از سرور خارج. با یک انتخاب، با بررسی از ایران و تست همان لحظه.
 - **اتصال‌های هر کلاینت:** دکمه‌ی «!» دستگاه، برنامه، آی‌پی، ساعت وصل و قطع و جمع زمان را زنده نشان می‌دهد. نماینده هم برای کلاینت‌های خودش می‌بیند.
 - **دستگاه‌های محدودشده** ساعت شروع و شمارش معکوس زنده تا رفع محدودیت دارند.
 - **صفحه‌ی اشتراک تازه** با ظاهر خود پنل و بخش کشویی دستگاه‌های متصل.
 - **ربات فروش:** پلن وایرگارد، پلن اختصاصی و تغییر پروتکل دوباره کار می‌کنند.
 - **ظاهر قدیمی** روی اینترنت ضعیف برنمی‌گردد و تعداد کلاینت‌ها دو برابر نشان داده نمی‌شود.
 
-فهرست کامل در [یادداشت نسخه](docs/releases/v1.7.0.md) است.
+فهرست کامل در یادداشت نسخه‌های [۱.۷.۱](docs/releases/v1.7.1.md) و [۱.۷.۰](docs/releases/v1.7.0.md) است.
 
 ## اتصال ربات نماینده
 

@@ -13,6 +13,7 @@ Over-Panel v21.53 — Smart Direct Connect + Ultra-Speed DL/UL + WireGuard Gamin
 """
 import base64
 import concurrent.futures
+import ipaddress
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import uuid
@@ -1969,6 +1971,434 @@ def cmd_enable_bbr():
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+# ---- separate download of XHTTP: users send through the tunnel and receive straight from this server ----
+# what a client has to do the same way on both ways, or the server cannot put the two halves together
+SPLIT_SAME = ("xPaddingBytes", "xPaddingObfsMode", "xPaddingKey", "xPaddingHeader", "xPaddingPlacement", "xPaddingMethod",
+              "sessionIDPlacement", "sessionIDKey", "sessionIDTable", "sessionIDLength", "sessionPlacement", "sessionKey",
+              "seqPlacement", "seqKey", "headers", "xmux")
+HOST_RX = re.compile(r"^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$|^\d{1,3}(?:\.\d{1,3}){3}$|^[0-9a-f:]*:[0-9a-f:]+$", re.I)
+
+
+def _obj(raw):
+    try:
+        o = json.loads(raw or "{}") if isinstance(raw, str) else raw
+    except ValueError:
+        o = {}
+    return o if isinstance(o, dict) else {}
+
+
+def xhttp_of(stream):
+    """(key, settings) of an XHTTP inbound, (None, None) for every other transport."""
+    if str(stream.get("network") or "").lower() not in ("xhttp", "splithttp"):
+        return None, None
+    key = "splithttpSettings" if "xhttpSettings" not in stream and "splithttpSettings" in stream else "xhttpSettings"
+    x = stream.get(key)
+    return key, x if isinstance(x, dict) else {}
+
+
+def _cert_name(tls):
+    """The name in the inbound's certificate, for a download by address when no server name is set."""
+    for c in tls.get("certificates") or []:
+        try:
+            sub = ssl._ssl._test_decode_cert(c["certificateFile"]).get("subjectAltName") or ()
+            names = [v for k, v in sub if k == "DNS"]
+            if names:
+                return next((n for n in names if not n.startswith("*.")), "www." + names[0][2:])
+        except Exception:
+            continue
+    return ""
+
+
+def _cert_trusted(tls):
+    """False for a certificate somebody made himself or that has run out: no app would accept it."""
+    try:
+        c = ssl._ssl._test_decode_cert(tls["certificates"][0]["certificateFile"])
+        return c.get("issuer") != c.get("subject") and ssl.cert_time_to_seconds(c["notAfter"]) > time.time()
+    except (KeyError, IndexError, TypeError):   # written into the inbound itself
+        return True
+    except Exception:
+        return False
+
+
+def split_settings(stream, address, port):
+    """downloadSettings that fit the inbound: its own path, padding, security and keys, only another address."""
+    x = xhttp_of(stream)[1]
+    if x is None:
+        return None
+    xs = dict({"path": x.get("path") or "/", "host": x.get("host") or ""}, **{k: x[k] for k in SPLIT_SAME if x.get(k) not in (None, "", [], {}, False)})
+    sec = str(stream.get("security") or "none").lower()
+    d = {"address": address, "port": int(port), "network": "xhttp", "security": sec if sec in ("tls", "reality") else "none", "xhttpSettings": xs}
+    if sec == "tls":
+        t = stream.get("tlsSettings") or {}
+        s = t.get("settings") or {}
+        o = {"serverName": t.get("serverName") or _cert_name(t), "alpn": t.get("alpn") or [], "fingerprint": s.get("fingerprint") or ""}
+        o.update({k: s[k] for k in ("allowInsecure", "echConfigList", "pinnedPeerCertSha256", "verifyPeerCertByName") if s.get(k)})
+        d["tlsSettings"] = {k: v for k, v in o.items() if v}
+    elif sec == "reality":
+        r = stream.get("realitySettings") or {}
+        s = r.get("settings") or {}
+        first = lambda v: next((str(a) for a in (v if isinstance(v, list) else [v]) if a), "")
+        o = {"serverName": first(r.get("serverNames")) or str(r.get("serverName") or ""), "publicKey": str(s.get("publicKey") or r.get("publicKey") or ""),
+             "shortId": first(r.get("shortIds")), "fingerprint": s.get("fingerprint") or "chrome", "spiderX": s.get("spiderX") or "/", "mldsa65Verify": s.get("mldsa65Verify") or ""}
+        d["realitySettings"] = {k: v for k, v in o.items() if v or k == "shortId"}
+    return d
+
+
+def _split_core(d):
+    """What decides whether two settings mean the same way, without the address and without what a form adds."""
+    d = _obj(d)
+    x, t, r = _obj(d.get("xhttpSettings")), _obj(d.get("tlsSettings")), _obj(d.get("realitySettings"))
+    return [str(d.get("security") or "none"), x.get("path") or "/", x.get("host") or "", str(t.get("serverName") or r.get("serverName") or ""),
+            str(r.get("publicKey") or r.get("password") or ""), str(r.get("shortId") or "")]
+
+
+def _split_db():
+    conn = sqlite3.connect(PANEL_DB, timeout=15)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _split_ip(before=""):
+    """This server's public address. Behind NAT it is asked for on the web: when that fails once, the address known so far stays."""
+    ip = get_public_ip()
+    try:
+        return ip if ipaddress.ip_address(ip).is_global or not before else before
+    except ValueError:
+        return before or ip
+
+
+def _split_rows(conn):
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ov_split'").fetchone():
+        return []
+    return conn.execute("SELECT s.inbound_id, s.address, s.port, s.last, i.id, i.port AS iport, i.stream_settings FROM ov_split s LEFT JOIN inbounds i ON i.id = s.inbound_id").fetchall()
+
+
+def split_sync():
+    """Keep the copies right when the inbound itself is changed (port, path, keys, certificate name, another server address). Returns how many were renewed."""
+    if not os.path.isfile(PANEL_DB):
+        return 0
+    conn, n = _split_db(), 0
+    try:
+        for r in _split_rows(conn):
+            if r["id"] is None:   # the inbound was deleted
+                conn.execute("DELETE FROM ov_split WHERE inbound_id = ?", (r["inbound_id"],))
+                continue
+            st, last = _obj(r["stream_settings"]), _obj(r["last"])
+            key, x = xhttp_of(st)
+            if key is None:   # another transport for now, it comes back with XHTTP
+                continue
+            cur, addr, port = _obj(x.get("downloadSettings")), r["address"], int(r["port"] or 0)
+            if not cur and _split_core(split_settings(st, "", 1)) == _split_core(last):   # taken out in the form of the inbound
+                conn.execute("DELETE FROM ov_split WHERE inbound_id = ?", (r["inbound_id"],))
+                continue
+            if cur and _split_core(cur) != _split_core(last):   # set by hand to something else: not ours any more
+                conn.execute("DELETE FROM ov_split WHERE inbound_id = ?", (r["inbound_id"],))
+                continue
+            if cur and (cur.get("address"), int(cur.get("port") or 0)) != (last.get("address"), int(last.get("port") or 0)):   # only the address was changed there
+                addr, port = str(cur.get("address") or ""), int(cur.get("port") or 0)
+                port = 0 if port == int(r["iport"]) else port
+            want = split_settings(st, addr or _split_ip(last.get("address") or ""), port or r["iport"])
+            if want == cur and want == last:
+                continue
+            if want != cur:
+                x["downloadSettings"] = want
+                st[key] = x
+                conn.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(st, ensure_ascii=False), r["id"]))
+                n += 1
+            conn.execute("UPDATE ov_split SET address = ?, port = ?, last = ? WHERE inbound_id = ?", (addr, port, json.dumps(want), r["id"]))
+        conn.commit()
+    finally:
+        conn.close()
+    return n
+
+
+def _split_row(conn, iid):
+    return conn.execute("SELECT id, port, protocol, remark, settings, stream_settings, tag FROM inbounds WHERE id = ?", (int(iid or 0),)).fetchone()
+
+
+def _split_answer(row):
+    st = _obj(row["stream_settings"])
+    key, x = xhttp_of(st)
+    d = _obj((x or {}).get("downloadSettings"))
+    return {"ok": True, "id": row["id"], "xhttp": key is not None, "on": bool(d.get("address")), "address": str(d.get("address") or ""), "port": int(d.get("port") or row["port"]),
+            "security": str(st.get("security") or "none").lower(), "serverIp": get_public_ip()}
+
+
+def split_state(iid):
+    conn = _split_db()
+    try:
+        row = _split_row(conn, iid)
+        return _split_answer(row) if row else {"ok": False, "error": "Inbound not found"}
+    finally:
+        conn.close()
+
+
+def split_save(payload):
+    """{inboundId, on, address, port} → written into the inbound. Only clients read it, the running Xray stays as it is."""
+    conn = _split_db()
+    try:
+        row = _split_row(conn, payload.get("inboundId"))
+        if not row:
+            return {"ok": False, "error": "Inbound not found"}
+        st = _obj(row["stream_settings"])
+        key, x = xhttp_of(st)
+        if key is None:
+            return {"ok": False, "code": "transport", "error": "Separate download works with XHTTP only"}
+        conn.execute("CREATE TABLE IF NOT EXISTS ov_split (inbound_id INTEGER PRIMARY KEY, address TEXT DEFAULT '', port INTEGER DEFAULT 0, last TEXT DEFAULT '')")
+        if not payload.get("on"):
+            x.pop("downloadSettings", None)
+            if isinstance(x.get("extra"), dict):
+                x["extra"].pop("downloadSettings", None)
+            conn.execute("DELETE FROM ov_split WHERE inbound_id = ?", (row["id"],))
+        else:
+            addr, port = str(payload.get("address") or "").strip().strip("[]"), int(payload.get("port") or 0) or int(row["port"])
+            if addr and (not HOST_RX.match(addr) or (re.match(r"^[\d.]+$", addr) and any(int(p) > 255 for p in addr.split(".")))):
+                return {"ok": False, "code": "address", "error": "Invalid address"}
+            if not 1 <= port <= 65535:
+                return {"ok": False, "code": "port", "error": "Invalid port"}
+            if str(x.get("mode") or "auto") == "stream-one":
+                return {"ok": False, "code": "mode", "error": "Mode stream-one keeps both ways in one request"}
+            if isinstance(x.get("extra"), dict):   # the core takes "extra" in place of everything beside it
+                x["extra"].pop("downloadSettings", None)
+            d = x["downloadSettings"] = split_settings(st, addr or get_public_ip(), port)
+            conn.execute("INSERT OR REPLACE INTO ov_split (inbound_id, address, port, last) VALUES (?, ?, ?, ?)",
+                         (row["id"], "" if addr == get_public_ip() else addr, 0 if port == int(row["port"]) else port, json.dumps(d)))
+            if d["address"] == get_public_ip():
+                open_firewall_port(port, "tcp")
+        st[key] = x
+        conn.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(st, ensure_ascii=False), row["id"]))
+        conn.commit()
+        return _split_answer(_split_row(conn, row["id"]))
+    finally:
+        conn.close()
+
+
+def _web_json(url, timeout=8):
+    import urllib.request
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Over-Panel"}), timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+IRAN_NODES = {"ir1.node.check-host.net": "Tehran", "ir3.node.check-host.net": "Shiraz", "ir4.node.check-host.net": "Tabriz", "ir5.node.check-host.net": "Esfahan", "ir6.node.check-host.net": "Karaj"}
+
+
+def reach_from_iran(host, port, wait=14):
+    """Asks the check-host.net servers in Iran to open host:port. → {"ok": True, "open": [cities], "closed": [cities]}"""
+    nodes = dict(IRAN_NODES)
+    try:
+        got = {k: v["location"][2] for k, v in _web_json("https://check-host.net/nodes/hosts", 6)["nodes"].items() if v["location"][0] == "ir"}
+        nodes = got or nodes
+    except Exception:
+        pass
+    h = f"[{host}]" if ":" in host else host
+    try:
+        a = _web_json("https://check-host.net/check-tcp?" + urllib.parse.urlencode([("host", f"{h}:{int(port)}")] + [("node", n) for n in list(nodes)[:8]]))
+        asked, end, res = list(a["nodes"]), time.time() + wait, {}
+        while time.time() < end:
+            time.sleep(1.5)
+            res = {k: v for k, v in _web_json("https://check-host.net/check-result/" + a["request_id"]).items() if v}
+            if len(res) >= len(asked):
+                break
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__}
+    city = lambda n: nodes.get(n) or a["nodes"][n][2]
+    good = [city(n) for n, v in res.items() if isinstance(v[0], dict) and v[0].get("time") is not None]
+    bad = [city(n) for n, v in res.items() if city(n) not in good]
+    return {"ok": bool(res), "open": sorted(good), "closed": sorted(bad)}
+
+
+def _xray_api_port():
+    try:
+        with open(os.path.join(os.path.dirname(find_xray_bin()), "config.json"), encoding="utf-8") as f:
+            c = json.load(f)
+        return next((int(i["port"]) for i in c["inbounds"] if i.get("tag") == "api"), 0)
+    except Exception:
+        return 0
+
+
+def split_test(iid):
+    """Goes the whole way once for every tunnel address, as a user would: a guest user that exists only in the running Xray for these seconds."""
+    conn = _split_db()
+    try:
+        row = _split_row(conn, iid)
+    finally:
+        conn.close()
+    if not row:
+        return {"ok": False, "error": "Inbound not found"}
+    st, proto = _obj(row["stream_settings"]), str(row["protocol"]).lower()
+    x = xhttp_of(st)[1]
+    if x is None or proto not in ("vless", "vmess", "trojan"):
+        return {"ok": False, "code": "transport", "error": "XHTTP only"}
+    down = _obj(x.get("downloadSettings"))
+    ways = [(str(p.get("dest") or "").strip(), int(p.get("port") or row["port"]), str(p.get("forceTls") or "same")) for p in st.get("externalProxy") or [] if isinstance(p, dict) and str(p.get("dest") or "").strip()][:6]
+    if not ways:
+        return {"ok": True, "ways": [], "address": str(down.get("address") or ""), "port": int(down.get("port") or 0)}
+    xbin, api, tag = find_xray_bin(), _xray_api_port(), str(row["tag"] or "")
+    if not xbin or not api or not tag:
+        return {"ok": False, "code": "xray", "error": "Xray is not running"}
+    work, uid, mail = tempfile.mkdtemp(prefix="op_split_"), str(uuid.uuid4()), "op-test-" + secrets.token_hex(4)
+    path = lambda n: os.path.join(work, n)
+    user = {"id": uid, "email": mail} if proto != "trojan" else {"password": uid, "email": mail}
+    settings = {"clients": [user]}
+    if proto == "vless":
+        settings["decryption"] = _obj(row["settings"]).get("decryption") or "none"
+    base = split_settings(st, "", 1)
+    out, procs = [], []
+    if down.get("address") == get_public_ip():   # behind NAT a server often cannot reach its own public address
+        try:
+            socket.create_connection((down["address"], int(down["port"])), 2).close()
+        except OSError:
+            down = dict(down, address="127.0.0.1")
+    try:
+        with open(path("add.json"), "w", encoding="utf-8") as f:
+            json.dump({"inbounds": [{"tag": tag, "port": int(row["port"]), "protocol": proto, "settings": settings}]}, f)
+        r = subprocess.run([xbin, "api", "adu", f"--server=127.0.0.1:{api}", path("add.json")], capture_output=True, text=True, timeout=10)
+        if r.returncode != 0 or "Added 1" not in r.stdout + r.stderr:
+            return {"ok": False, "code": "xray", "error": (r.stderr or r.stdout)[-200:]}
+        inb, outb, rules, ports = [], [], [], []
+        for n, (dest, port, ftls) in enumerate(ways):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                ports.append(s.getsockname()[1])
+            ss = {k: v for k, v in base.items() if k in ("network", "security", "tlsSettings", "realitySettings")}
+            if ftls in ("tls", "none") and ftls != ss["security"]:
+                ss = {"network": "xhttp", "security": ftls, **({"tlsSettings": {"serverName": x.get("host") or dest}} if ftls == "tls" else {})}
+            ss["xhttpSettings"] = dict(base["xhttpSettings"], mode=x.get("mode") or "auto", **({"downloadSettings": down} if down.get("address") else {}))
+            ss["xhttpSettings"].update({k: x[k] for k in ("uplinkHTTPMethod", "uplinkDataPlacement", "uplinkDataKey", "uplinkChunkSize", "noGRPCHeader", "scMaxEachPostBytes", "scMinPostsIntervalMs") if x.get(k)})
+            u = {"id": uid, "encryption": _obj(row["settings"]).get("encryption") or "none"} if proto == "vless" else {"id": uid, "security": "auto"}
+            sv = {"servers": [{"address": dest, "port": port, "password": uid}]} if proto == "trojan" else {"vnext": [{"address": dest, "port": port, "users": [u]}]}
+            inb.append({"tag": f"i{n}", "listen": "127.0.0.1", "port": ports[n], "protocol": "http"})
+            outb.append({"tag": f"o{n}", "protocol": proto, "settings": sv, "streamSettings": ss})
+            rules.append({"type": "field", "inboundTag": [f"i{n}"], "outboundTag": f"o{n}"})
+        with open(path("c.json"), "w", encoding="utf-8") as f:
+            json.dump({"log": {"loglevel": "info"}, "inbounds": inb, "outbounds": outb, "routing": {"rules": rules}}, f)
+        with open(path("log"), "w") as lg:
+            procs.append(subprocess.Popen([xbin, "run", "-c", path("c.json")], stdout=lg, stderr=lg, cwd=os.path.dirname(xbin)))
+        for _ in range(40):
+            if procs[0].poll() is not None:
+                with open(path("log")) as f:
+                    return {"ok": False, "code": "config", "error": f.read()[-300:]}
+            try:
+                socket.create_connection(("127.0.0.1", ports[-1]), 0.3).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        def one(n):
+            import urllib.request
+            dest, port, _ = ways[n]
+            try:
+                socket.create_connection((dest, port), 5).close()
+            except OSError as e:
+                if isinstance(e, socket.gaierror):
+                    return {"dest": dest, "port": port, "ok": False, "why": "name"}
+                # some networks in Iran take connections from inside the country only
+                return {"dest": dest, "port": port, "ok": False, "why": "far" if reach_from_iran(dest, port, 9).get("open") else "closed"}
+            op = urllib.request.build_opener(urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{ports[n]}"}))
+            for url in SPLIT_TEST_URLS:
+                t = time.time()
+                try:
+                    with op.open(url, timeout=9) as a:
+                        if a.status in (200, 204):
+                            return {"dest": dest, "port": port, "ok": True, "ms": int((time.time() - t) * 1000)}
+                except Exception:
+                    continue
+            return {"dest": dest, "port": port, "ok": False, "why": "path"}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            out = list(ex.map(one, range(len(ways))))
+        with open(path("log"), encoding="utf-8", errors="replace") as f:
+            log = f.read()
+        for n, o in enumerate(out):
+            if o.get("why") == "path":
+                ids = set(re.findall(r"\[(\d+)\] app/dispatcher: taking detour \[o%d\]" % n, log))
+                said = "\n".join(ln for ln in log.splitlines() if any(f"[{i}]" in ln for i in ids))
+                o["why"] = "cert" if "x509" in said else "down" if "failed to GET" in said else "up"
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return {"ok": False, "code": "xray", "error": str(e)[:200]}
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait()
+        subprocess.run([xbin, "api", "rmu", f"--server=127.0.0.1:{api}", f"-tag={tag}", mail], capture_output=True, timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
+    return {"ok": True, "ways": out, "address": str(_obj(x.get("downloadSettings")).get("address") or ""), "port": int(down.get("port") or 0)}
+
+
+SPLIT_TEST_URLS = ("http://www.gstatic.com/generate_204", "http://cp.cloudflare.com/generate_204")
+
+
+def split_make(payload, call):
+    """An XHTTP inbound beside an existing one: same security, same clients, same tunnel addresses. call(path, body) is the panel's own API."""
+    conn = _split_db()
+    try:
+        src = _split_row(conn, payload.get("inboundId"))
+        used = {int(r[0]) for r in conn.execute("SELECT port FROM inbounds")}
+    finally:
+        conn.close()
+    if not src:
+        return {"ok": False, "error": "Inbound not found"}
+    old, sec = _obj(src["stream_settings"]), str(_obj(src["stream_settings"]).get("security") or "none").lower()
+    tcp_used, port = get_used_ports()[0] | used, int(payload.get("port") or 0)
+    if port and (not 1 <= port <= 65535 or port in tcp_used):
+        return {"ok": False, "code": "port", "error": "Port is in use"}
+    if not port:
+        port = split_port(tcp_used)
+    if sec == "reality" and _obj(old.get("realitySettings")).get("privateKey"):
+        keep = {"security": "reality", "realitySettings": old["realitySettings"]}
+    elif sec == "tls" and _obj(old.get("tlsSettings")).get("certificates") and _cert_trusted(old["tlsSettings"]):
+        t = dict(old["tlsSettings"], alpn=["h2", "http/1.1"])
+        keep = {"security": "tls", "tlsSettings": t}
+    else:
+        good = [s for s in concurrent_sni() if s["ok"]]
+        new, _, _, err = make_stream_for_profile("vless-reality-xhttp", good[0]["sni"] if good else "www.microsoft.com")
+        if err:
+            return {"ok": False, "code": "xray", "error": err}
+        keep = {k: new[k] for k in ("security", "realitySettings")}
+    ways = payload["proxies"] if isinstance(payload.get("proxies"), list) else old.get("externalProxy") or []
+    ways = [(str(p.get("dest") or "").strip().strip("[]"), str(p.get("remark") or "").strip()[:60]) for p in ways if isinstance(p, dict)]
+    eps = [{"forceTls": "same", "dest": d, "port": port, "remark": r} for d, r in ways if HOST_RX.match(d)]
+    stream = {"network": "xhttp", **keep, "externalProxy": eps, "xhttpSettings": {"path": "/" + secrets.token_hex(5), "host": "", "mode": "auto", "xPaddingBytes": "100-1000", "scMaxBufferedPosts": 30, "scStreamUpServerSecs": "20-80"}}
+    if isinstance(old.get("sockopt"), dict):
+        stream["sockopt"] = {k: v for k, v in old["sockopt"].items() if k not in ("tproxy", "dialerProxy", "acceptProxyProtocol")}
+    name = (str(src["remark"] or "").strip() or f"Direct-{src['port']}")[:60] + " XHTTP"
+    body = {"up": 0, "down": 0, "total": 0, "remark": name, "enable": True, "expiryTime": 0, "trafficReset": "never", "lastTrafficResetTime": 0, "listen": "", "port": port, "protocol": "vless",
+            "settings": json.dumps({"clients": [], "decryption": "none", "encryption": "none", "fallbacks": []}), "streamSettings": json.dumps(stream, ensure_ascii=False),
+            "sniffing": json.dumps({"enabled": True, "destOverride": ["http", "tls", "quic"], "metadataOnly": False, "routeOnly": False}), "tag": f"inbound-{port}"}
+    ok, err = validate_inbound_with_xray(body)
+    if not ok:
+        return {"ok": False, "code": "xray", "error": err}
+    a = call("inbounds/add", body)
+    if not a or not a.get("success"):
+        return {"ok": False, "error": str((a or {}).get("msg") or "The panel did not answer")[:200]}
+    iid = int((a.get("obj") or {}).get("id") or 0)
+    open_firewall_port(port, "tcp")
+    mails = [str(c.get("email")) for c in _obj(src["settings"]).get("clients") or [] if isinstance(c, dict) and c.get("email")]
+    done = True
+    if mails:
+        for i in range(0, len(mails), 200):
+            b = call("clients/bulkAttach", {"emails": mails[i:i + 200], "inboundIds": [iid]})
+            done = done and bool(b and b.get("success"))
+    conn = _split_db()
+    try:
+        _sync_extproxy_to_hosts_table(conn, iid, eps)
+        conn.commit()
+    finally:
+        conn.close()
+    r = split_save({"inboundId": iid, "on": True})
+    return dict(r, id=iid, port=port, remark=name, clients=len(mails) if done else 0, attached=done, externalProxy=eps)
+
+
+def concurrent_sni():
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+        res = list(ex.map(probe_sni, SNI_POOL))
+    return sorted(res, key=lambda s: (s["ok"], s["score"], -(s["rttMs"] or 9999)), reverse=True)
+
+
+def split_port(used=None):
+    used = used if used is not None else get_used_ports()[0] | get_panel_used_ports()
+    return next((p for p in TCP_PORT_CANDIDATES if p not in used and p != 443), None) or next(p for p in range(20443, 60000, 101) if p not in used)
 
 
 def main():

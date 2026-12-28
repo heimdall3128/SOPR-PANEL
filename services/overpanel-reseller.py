@@ -542,6 +542,18 @@ def build_wireguard_conf(inb_row, cl_obj, host, peer_idx=0, port_override=0):
     return "\n".join(lines) + "\n"
 
 
+XHTTP_CLIENT = ("downloadSettings", "headers", "noGRPCHeader", "scMaxEachPostBytes", "scMinPostsIntervalMs", "seqKey", "seqPlacement", "sessionIDKey", "sessionIDLength",
+                "sessionIDPlacement", "sessionIDTable", "sessionKey", "sessionPlacement", "uplinkChunkSize", "uplinkDataKey", "uplinkDataPlacement", "uplinkHTTPMethod",
+                "xPaddingBytes", "xPaddingHeader", "xPaddingKey", "xPaddingMethod", "xPaddingObfsMode", "xPaddingPlacement", "xmux")
+
+
+def xhttp_extra(x):
+    """What a client has to know of an XHTTP inbound besides path, host and mode, the way the panel writes it in its links."""
+    e = {k: x[k] for k in XHTTP_CLIENT if x.get(k) not in (None, "", [], {}, 0, False)}
+    e.update(safe_json_loads(x["extra"], {}) if isinstance(x.get("extra"), str) else x.get("extra") or {})
+    return json.dumps(e, separators=(",", ":"), ensure_ascii=False) if e else ""
+
+
 def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
     proto = str(inb_row["protocol"] or "vless").lower()
     port = int(inb_row["port"] or 0)
@@ -653,7 +665,8 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
         elif net == "httpupgrade":
             vm.update(host=str(httpup_s.get("host") or ""), path=str(httpup_s.get("path") or "/"))
         elif net in ("xhttp", "splithttp"):
-            vm.update(host=str(xhttp_s.get("host") or ""), path=str(xhttp_s.get("path") or "/"), type=str(xhttp_s.get("mode") or "auto"))
+            vm.update(host=str(xhttp_s.get("host") or ""), path=str(xhttp_s.get("path") or "/"), type=str(xhttp_s.get("mode") or "auto"), mode=str(xhttp_s.get("mode") or "auto"))
+            vm.update(safe_json_loads(xhttp_extra(xhttp_s), {}))
         elif net == "tcp" and tcp_http:
             vm.update(type="http", host=tcp_http[0], path=tcp_http[1])
         if sec == "tls":
@@ -711,7 +724,7 @@ def build_client_uri(inb_row, cl_obj, host, peer_idx=0, ext_override=None):
         if xhttp_s.get("path"): params.append(("path", str(xhttp_s.get("path"))))
         if xhttp_s.get("host"): params.append(("host", str(xhttp_s.get("host"))))
         params.append(("mode", str(xhttp_s.get("mode") or "auto")))
-        if xhttp_s.get("extra"): params.append(("extra", json.dumps(xhttp_s["extra"], separators=(",", ":"), ensure_ascii=False) if isinstance(xhttp_s["extra"], dict) else str(xhttp_s["extra"])))
+        if xhttp_extra(xhttp_s): params.append(("extra", xhttp_extra(xhttp_s)))
 
     flow = str(cl_obj.get("flow") or "")
     if proto == "vless" and flow:
