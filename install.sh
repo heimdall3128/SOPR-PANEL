@@ -124,17 +124,21 @@ else
     exit 1
   fi
   PKG_TAG=""
-  for _tag in "$LATEST_TAG" "$REL_TAG" v1.5.0; do
-    if is_tag "$_tag" && curl -fsSLI --retry 2 -o /dev/null "$(pkg_url "$_tag")" 2>/dev/null; then PKG_TAG="$_tag"; break; fi
-  done
-  PKG_TAG="${PKG_TAG:-$LATEST_TAG}"
 fi
-PKG_URL="$(pkg_url "$PKG_TAG")"
 
 echo -e "${GREEN}Got Over-Panel version: ${LATEST_TAG}, beginning the installation...${PLAIN}"
 rm -rf /tmp/over-panel-pkg && mkdir -p /tmp/over-panel-pkg
-if ! curl -fL --progress-bar "$PKG_URL" -o /tmp/over-panel-pkg/over-panel.tar.gz; then
-  echo -e "${RED}[ERROR] Failed to download ${PKG_URL}${PLAIN}"
+# the first of these releases that has a package (GitHub answers 404 for one that is not published yet)
+for _tag in "${PKG_TAG:-$LATEST_TAG}" ${REL_TAG:-} v1.5.0; do
+  [[ -n "$REQ_TAG" && "$_tag" != "$LATEST_TAG" ]] && continue
+  is_tag "$_tag" || continue
+  [[ "$(curl -sSI -m 30 -o /dev/null -w '%{http_code}' "$(pkg_url "$_tag")" 2>/dev/null)" == "404" ]] && continue
+  if curl -fL --retry 3 --progress-bar "$(pkg_url "$_tag")" -o /tmp/over-panel-pkg/over-panel.tar.gz && tar -tzf /tmp/over-panel-pkg/over-panel.tar.gz >/dev/null 2>&1; then
+    PKG_TAG="$_tag"; PKG_OK=1; break
+  fi
+done
+if [[ "${PKG_OK:-0}" != 1 ]]; then
+  echo -e "${RED}[ERROR] Failed to download the package of ${LATEST_TAG} from GitHub.${PLAIN}"
   exit 1
 fi
 
