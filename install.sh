@@ -102,22 +102,36 @@ if [[ "$_NEED_PKGS" -eq 1 ]] && command -v apt-get >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=30 install -y -qq curl tar gzip unzip socat ca-certificates openssl cron tzdata python3 sqlite3 sshpass openssh-client ethtool >/dev/null 2>&1 || true
 fi
 
+# Which version, and which package it is built on.
+#   without an argument: the version in the VERSION file of the repository. Its package comes from the
+#   release of the same name; until that release is published, from the newest one that has a package,
+#   and every file this repository has newer is put on top of it further down.
+#   with an argument (install.sh v1.5.0): exactly that release.
+REPO_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/main"
+pkg_url() { echo "https://github.com/${GITHUB_REPO}/releases/download/$1/over-panel-linux-${GO_ARCH}.tar.gz"; }
+is_tag() { [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
 REQ_TAG="${1:-}"
 if [[ -n "$REQ_TAG" ]]; then
   LATEST_TAG="v${REQ_TAG#v}"
+  PKG_TAG="$LATEST_TAG"
 else
-  LATEST_TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${GITHUB_REPO}/releases/latest" | awk -F'/tag/' '{print $2}' | tr -d '[:space:]')
-  if [[ -z "$LATEST_TAG" ]]; then
-    LATEST_TAG=$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" | grep -Po '"tag_name": *"\K[^"]+' || true)
-  fi
-  if [[ -z "$LATEST_TAG" ]]; then
-    echo -e "${RED}[ERROR] Could not resolve latest release tag from GitHub.${PLAIN}"
+  LATEST_TAG="$(curl -fsSL --retry 3 "${REPO_RAW}/VERSION?t=$(date +%s)" 2>/dev/null | tr -d '[:space:]' || true)"
+  REL_TAG="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null | awk -F'/tag/' '{print $2}' | tr -d '[:space:]' || true)"
+  is_tag "$LATEST_TAG" || LATEST_TAG="$REL_TAG"
+  if ! is_tag "$LATEST_TAG"; then
+    echo -e "${RED}[ERROR] Could not read the version from GitHub.${PLAIN}"
     exit 1
   fi
+  PKG_TAG=""
+  for _tag in "$LATEST_TAG" "$REL_TAG" v1.5.0; do
+    if is_tag "$_tag" && curl -fsSLI --retry 2 -o /dev/null "$(pkg_url "$_tag")" 2>/dev/null; then PKG_TAG="$_tag"; break; fi
+  done
+  PKG_TAG="${PKG_TAG:-$LATEST_TAG}"
 fi
-PKG_URL="https://github.com/${GITHUB_REPO}/releases/download/${LATEST_TAG}/over-panel-linux-${GO_ARCH}.tar.gz"
+PKG_URL="$(pkg_url "$PKG_TAG")"
 
-echo -e "${GREEN}Got Over-Panel latest version: ${LATEST_TAG}, beginning the installation...${PLAIN}"
+echo -e "${GREEN}Got Over-Panel version: ${LATEST_TAG}, beginning the installation...${PLAIN}"
 rm -rf /tmp/over-panel-pkg && mkdir -p /tmp/over-panel-pkg
 if ! curl -fL --progress-bar "$PKG_URL" -o /tmp/over-panel-pkg/over-panel.tar.gz; then
   echo -e "${RED}[ERROR] Failed to download ${PKG_URL}${PLAIN}"
@@ -496,13 +510,18 @@ OP_RAW="https://raw.githubusercontent.com/ibooplay/Over-Panel/main"
 OP_BUST="$(date +%s)"
 mkdir -p "${OP_DIR}/dist"
 # _op_get <file in the repository> <file on the server> <text only this version has> <smallest size>
-# The release already holds every file, so this only fetches what is missing or older than the installer.
-# A version chosen by hand (install.sh v1.5.0) keeps the files of its own release.
+# A package of this version already holds every file, so this only fetches what is missing or older.
+# On top of an earlier package every file is fetched; a version chosen by hand keeps its own files.
 _op_get(){
   local r="$1" d="$2" m="${3:-}" z="${4:-100}"
   [[ -n "${REQ_TAG:-}" ]] && m=""
-  if [[ -f "$d" ]] && [[ $(wc -c < "$d" 2>/dev/null || echo 0) -ge "$z" ]] && { [[ -z "$m" ]] || grep -q "$m" "$d" 2>/dev/null; }; then return 0; fi
-  curl -fsSL --retry 5 "${OP_RAW}/${r}?t=${OP_BUST}" -o "${d}.tmp" && mv -f "${d}.tmp" "$d" || rm -f "${d}.tmp"
+  if [[ -n "${REQ_TAG:-}" || "$PKG_TAG" == "$LATEST_TAG" ]] && [[ -f "$d" ]] && [[ $(wc -c < "$d" 2>/dev/null || echo 0) -ge "$z" ]] && { [[ -z "$m" ]] || grep -q "$m" "$d" 2>/dev/null; }; then return 0; fi
+  if curl -fsSL --retry 5 "${OP_RAW}/${r}?t=${OP_BUST}" -o "${d}.tmp" && [[ $(wc -c < "${d}.tmp") -ge "$z" ]]; then
+    mv -f "${d}.tmp" "$d"
+  else
+    rm -f "${d}.tmp"
+    [[ -f "$d" ]] && echo -e "${YELLOW}⚠ ${r} could not be downloaded, the earlier one stays${PLAIN}" || true
+  fi
 }
 _op_get "panel/ov_online_badge.js" "${OP_DIR}/ov_online_badge.js" "OP_V197_NOTES_START" 100000
 _op_get "panel/reseller_portal.html" "${OP_DIR}/reseller_portal.html" "opr_" 100000
@@ -516,9 +535,37 @@ _op_get "services/overtun-orchestrator.py" "${OP_DIR}/overtun-orchestrator.py" "
 _op_get "services/overpanel-salesbot.py" "${OP_DIR}/overpanel-salesbot.py" "BOT_ALL" 30000
 _op_get "services/overpanel-online-api.py" "${OP_DIR}/overpanel-online-api.py" "OV_RESELLER_API_START" 20000
 _op_get "services/overpanel-online-api.service" "${OP_DIR}/overpanel-online-api.service" "overpanel-online-api.py" 50
+_op_get "services/overpanel-direct.py" "${OP_DIR}/overpanel-direct.py" "" 10000
+_op_get "services/overpanel-smart-engine.py" "${OP_DIR}/overpanel-smart-engine.py" "" 5000
+_op_get "services/universal-db-migrator.py" "${OP_DIR}/universal-db-migrator.py" "" 5000
+_op_get "cli/over-panel.sh" "${OP_DIR}/over-panel.sh" "cli/over-panel.sh" 50000
+_op_get "cli/over-tun.sh" "${OP_DIR}/over-tun.sh" "" 100000
+_op_get "bot/overal-salesbot.zip" "${OP_DIR}/overal-salesbot.zip" "" 1000000
 [[ -s "${OP_DIR}/overpanel-online-api.py" ]] && install -m 755 "${OP_DIR}/overpanel-online-api.py" /usr/local/bin/overpanel-online-api.py
 [[ -s "${OP_DIR}/overpanel-online-api.service" ]] && cp -f "${OP_DIR}/overpanel-online-api.service" /etc/systemd/system/overpanel-online-api.service
-chmod 755 "${OP_DIR}"/overpanel-{reseller,domains,iplimit,salesbot}.py 2>/dev/null || true
+chmod 755 "${OP_DIR}"/*.py "${OP_DIR}"/*.sh 2>/dev/null || true
+[[ -s "${OP_DIR}/over-tun.sh" ]] && bash -n "${OP_DIR}/over-tun.sh" 2>/dev/null && install -m 755 "${OP_DIR}/over-tun.sh" /usr/local/bin/over-tun
+# the number `over-panel -v` prints follows the installed version (same length, one place, checked afterwards)
+if [[ "$PKG_TAG" != "$LATEST_TAG" ]] && command -v python3 >/dev/null 2>&1; then
+  python3 - "${OP_DIR}/over-panel" "${LATEST_TAG#v}" <<'PY' || true
+import os, re, shutil, subprocess, sys
+path, new = sys.argv[1], sys.argv[2]
+ask = lambda f: subprocess.run([f, "-v"], capture_output=True, text=True, timeout=20).stdout.strip()
+old = ask(path)
+if re.fullmatch(r"\d+\.\d+\.\d+", old) and old != new and len(old) == len(new):
+    data = open(path, "rb").read()
+    at = [m.start() for m in re.finditer(re.escape(old.encode()), data) if data[m.start() - 1:m.start()] == b"\0" and data[m.end():m.end() + 1].isalpha()]
+    if len(at) == 1:
+        tmp = path + ".new"
+        shutil.copy2(path, tmp)
+        with open(tmp, "r+b") as f:
+            f.seek(at[0]); f.write(new.encode())
+        if ask(tmp) == new:
+            os.replace(tmp, path)
+        else:
+            os.remove(tmp)
+PY
+fi
 command -v nginx >/dev/null 2>&1 || { command -v apt-get >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=30 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=30 install -y -qq nginx python3; } >/dev/null 2>&1 || true
 systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl enable --now nginx >/dev/null 2>&1 || true
