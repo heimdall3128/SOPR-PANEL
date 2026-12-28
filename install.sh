@@ -129,7 +129,7 @@ fi
 echo -e "${GREEN}Got Over-Panel version: ${LATEST_TAG}, beginning the installation...${PLAIN}"
 rm -rf /tmp/over-panel-pkg && mkdir -p /tmp/over-panel-pkg
 # the first of these releases that has a package (GitHub answers 404 for one that is not published yet)
-for _tag in "${PKG_TAG:-$LATEST_TAG}" ${REL_TAG:-} v1.5.0; do
+for _tag in "${PKG_TAG:-$LATEST_TAG}" ${REL_TAG:-} v1.6.0 v1.5.0; do
   [[ -n "$REQ_TAG" && "$_tag" != "$LATEST_TAG" ]] && continue
   is_tag "$_tag" || continue
   [[ "$(curl -sSI -m 30 -o /dev/null -w '%{http_code}' "$(pkg_url "$_tag")" 2>/dev/null)" == "404" ]] && continue
