@@ -15176,7 +15176,19 @@ ${A} input[type="range"]{ width:100%; height:42px; accent-color:var(--op-accent)
     F.go.disabled = F.test.disabled = j.status === "running"; if (j.status === "running") { msg(T("در حال تست مسیر بین دو سرور…", "Testing the route between the two servers…"), "in"); return; }
     if (j.status !== "done") { if (j.status === "error") { var e = why(j); msg(e.t + ". " + e.s); } return; }
     var b = j.bench || {}, n = b.network || {}, q = b.recommendation || {}, o = F.out, m = el("div", "bn"); o.textContent = ""; o.hidden = false;
-    [[T("پینگ", "Ping"), n.pingAvgMs + " ms"], [T("پکت‌لاس", "Packet loss"), n.icmpBlocked || n.packetLossPct == null ? "—" : n.packetLossPct + "%"], [T("نوسان", "Jitter"), n.icmpBlocked || !(n.pingAvgMs > 0) ? "—" : n.jitterMs + " ms"], [T("روش پیشنهادی", "Best method"), (METH[q.transport] || [q.transport])[0]]].forEach(function (x) { m.appendChild(el("div", "", "<small>" + esc(x[0]) + "</small><b><bdi>" + esc(x[1]) + "</bdi></b>")); }); o.appendChild(m);
+    [[T("پینگ", "Ping"), n.pingAvgMs > 0 ? n.pingAvgMs + " ms" : "—"], [T("پکت‌لاس", "Packet loss"), n.icmpBlocked || n.packetLossPct == null ? "—" : n.packetLossPct + "%"], [T("نوسان", "Jitter"), n.icmpBlocked || !(n.pingAvgMs > 0) ? "—" : n.jitterMs + " ms"], [T("روش پیشنهادی", "Best method"), (METH[q.transport] || [q.transport])[0]]].forEach(function (x) { m.appendChild(el("div", "", "<small>" + esc(x[0]) + "</small><b><bdi>" + esc(x[1]) + "</bdi></b>")); }); o.appendChild(m);
+    const hint = document.createElement("p");
+    hint.setAttribute("role","status");
+    if (!(n.pingAvgMs > 0)) {
+      hint.textContent = T("پاسخ معتبری دریافت نشد. پیش از تغییر مسیر دوباره تست کنید.", "No valid response. Retest before changing routes.");
+    } else if (n.icmpBlocked || !(n.pingMaxMs > 0)) {
+      hint.textContent = T("فقط زمان اتصال TCP در دسترس است. افت بسته و نوسان مشخص نیست.", "Only TCP connect time is available. Loss and jitter are unknown.");
+    } else {
+      hint.textContent = T("بازه پینگ بین سرورها", "Server RTT range") + ": " + n.pingMinMs + "–" + n.pingMaxMs + " ms · ICMP";
+      if (n.packetLossPct > 0 || n.jitterMs > 8) hint.textContent += T(" · ناپایداری مشاهده شد، تست را تکرار کنید.", " · Instability observed. Repeat the test.");
+    }
+    o.appendChild(hint);
+
   }
   function job() {
     clearTimeout(poll); api("job").then(function (j) {

@@ -520,7 +520,7 @@ _op_get(){
   local r="$1" d="$2" m="${3:-}" z="${4:-100}"
   if [[ -z "${REQ_TAG:-}" ]]; then
     case "$r" in
-      panel/ov_online_badge.js|services/overpanel-direct.py|services/overtun-orchestrator.py)
+      panel/ov_online_badge.js|services/overpanel-direct.py|services/overtun-orchestrator.py|services/overpanel-online-api.py)
         if curl -fsSL --retry 3 "${OP_RAW}/${r}?t=${OP_BUST}" -o "${d}.tmp" && [[ $(wc -c < "${d}.tmp") -ge "$z" ]]; then
           mv -f "${d}.tmp" "$d"
           return 0
