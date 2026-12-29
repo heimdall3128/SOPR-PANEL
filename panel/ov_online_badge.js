@@ -12724,6 +12724,7 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
   if (window.__opTone) return;
   /* fill of buttons, the same colour for text and lines, text on the fill, page, card, raised, field, text, second text */
   var C = {
+    neon:     ["#8340d4", "#d391ff", "#ffffff", "#080917", "#121327", "#1c1c37", "#0c0e20", "#f6f5ff", "#b7bad5"],
     gold:     ["#dda73a", "#edbf5f", "#1a1405", "#0f1012", "#17191c", "#202327", "#101214", "#f0f0ee", "#9ea3a9"],
     cyan:     ["#2f74e8", "#79aeff", "#ffffff", "#0b0e14", "#131820", "#1c232d", "#0d1117", "#e9eef5", "#96a2b3"],
     emerald:  ["#17865c", "#58cd99", "#ffffff", "#0b0f0d", "#131917", "#1b2421", "#0d1211", "#e9f0ec", "#96a69f"],
@@ -12743,6 +12744,20 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
   css += "html:root{background:var(--m-base,#0f1012) !important}html body" + N + ",html body" + N + " #app,html body" + N + " #app .ant-layout,html body" + N + " #app main.ant-layout-content{background:none !important}";
   /* On phones two rules disagreed about who scrolls, the page or the box around it; when they changed places the page jumped to the top. One answer for good. */
   css += "@media(max-width:991px){html:root:root:root,html body" + N + ",html body" + N + " #app,html body" + N + " #app .ant-layout{overflow-x:clip !important}html body" + N + "{overflow-y:visible !important}html body" + N + " .ant-modal-wrap .ant-modal .ant-modal-body{overscroll-behavior:auto !important}html:root:root:root:has(style[rc-util-key^='rc-util-locker']){overflow-y:hidden !important}}";
+  // SO PANEL: reuse the native theme engine; no observers or polling.
+  const so = 'html[data-op-theme="neon"] body:not(#_so1):not(#_so2):not(#_so3):not(#_so4)';
+  css += `
+${so}{background:radial-gradient(ellipse 52% 220px at 74% 0%,#6f1bc53b,transparent),#080917!important}
+${so} #app aside.ant-layout-sider{background:radial-gradient(ellipse at 0% 95%,#08394a55,transparent 28%),linear-gradient(145deg,#101126 65%,#241347 83%,#101126 84%)!important;border-inline-end:1px solid #473267!important}
+${so} #app :is(.ant-menu-item-selected,.op-view-btn.is-active){background:linear-gradient(105deg,#6823a4,#281947)!important;box-shadow:inset 0 0 0 1px #b85aff,0 0 16px #ab42ff36!important;color:white!important}
+${so} :is(.op-m22-brand-title,.op-m22-tb-title){color:#e2c0ff!important;letter-spacing:.045em;text-shadow:0 0 15px #923afb77}
+${so} #app :is(.ov-tile,.op-ot-kpi,.summary-card .ant-statistic):not([data-hot]){--so-edge:#c75afa;background:linear-gradient(145deg,#1c1832,#101124)!important;border-radius:14px!important;box-shadow:inset 0 -3px var(--so-edge),0 10px 24px -19px var(--so-edge)!important}
+${so} #app :is(.ov-tile,.op-ot-kpi,.summary-card .ant-statistic):nth-child(even):not([data-hot]){--so-edge:#17ddec}
+${so} #app :is(.ov-tile,.op-ot-kpi):not([data-hot]){--c:var(--so-edge)!important}
+${so} #app :is(.ant-card,.ov-panel){border-color:#443565!important}
+${so} :is(button,a,input,[tabindex]):focus-visible{outline:2px solid #28e6f4!important;outline-offset:3px}
+@media(max-width:700px){${so} #app :is(.ov-tile,.op-ot-kpi):not([data-hot]){box-shadow:inset 0 -2px var(--so-edge)!important}}
+`;
   var st = document.createElement("style"); st.id = "ov-v170-tone-style"; st.textContent = css; (document.head || document.documentElement).appendChild(st);
   window.__opTone = C;
 
@@ -13374,7 +13389,7 @@ html[data-op-theme="ivory"] body.op-is-login .login-form .ant-btn-primary, html[
     var wel = card.querySelector(".welcome"), hi = card.querySelector(".op-lg-hi");
     if (wel && !hi) { hi = document.createElement("p"); hi.className = "op-lg-hi"; wel.parentNode.insertBefore(hi, wel.nextSibling); }
     if (hi && hi.textContent !== (HI[L] || HI.en)) hi.textContent = HI[L] || HI.en;
-    var TN = { gold: ["طلایی", "Gold"], cyan: ["آبی", "Blue"], emerald: ["زمردی", "Emerald"], crimson: ["یاقوتی", "Crimson"], amethyst: ["بنفش", "Amethyst"], ivory: ["روشن", "Light"] }, TC = window.__opTone && (window.__opTone.C || window.__opTone);
+    var TN = { neon: ["نئون", "Neon Pulse"], gold: ["طلایی", "Gold"], cyan: ["آبی", "Blue"], emerald: ["زمردی", "Emerald"], crimson: ["یاقوتی", "Crimson"], amethyst: ["بنفش", "Amethyst"], ivory: ["روشن", "Light"] }, TC = window.__opTone && (window.__opTone.C || window.__opTone);
     Array.prototype.forEach.call(document.querySelectorAll(".op-login-theme-item"), function (b) { var n = TN[b.dataset.thid], e = b.querySelector(".op-login-th-name"), w = b.querySelector(".op-login-th-swatch"), t = n && n[L === "fa" ? 0 : 1]; if (e && t && e.textContent !== t) e.textContent = t; if (w && TC && TC[b.dataset.thid] && !w.dataset.c) { w.dataset.c = 1; w.style.background = TC[b.dataset.thid][0]; } });
     var lm = document.getElementById("op-login-lang-menu");
     if (lm && lm.firstElementChild && !lm.dataset.own) { /* the same languages, in the same order, as the menu inside the panel */
@@ -15338,7 +15353,7 @@ ${H} .nm{ display:flex; align-items:center; justify-content:space-between; gap:8
     k[0].classList.add(g.querySelector("#op-tg-enlog-btn") ? "wait" : "good"); if (parseInt(k[2].querySelector(".op-tg-kpi-val").textContent, 10) > 0) k[2].classList.add("bad");
   }
   /* the window keeps the panel's own switch (data-theme-id), only its face is new: a small picture of the panel in each theme */
-  var TH = [["gold", "طلایی", "Gold", "#e2be5b", "#090c13", "#141a28", "#120e04"], ["cyan", "فیروزه‌ای", "Cyan", "#38bdf8", "#070d18", "#111b2e", "#03131f"], ["emerald", "زمردی", "Emerald", "#10b981", "#07110d", "#11201a", "#03150e"], ["crimson", "یاقوتی", "Crimson", "#f43f5e", "#12080c", "#241219", "#1d0409"], ["amethyst", "بنفش", "Violet", "#a855f7", "#0d0917", "#1c1530", "#160524"], ["ivory", "روشن", "Light", "#b87a0e", "#eef2f7", "#ffffff", "#ffffff"]];
+  var TH = [["neon", "نئون", "Neon Pulse", "#8340d4", "#080917", "#121327", "#ffffff"], ["gold", "طلایی", "Gold", "#e2be5b", "#090c13", "#141a28", "#120e04"], ["cyan", "فیروزه‌ای", "Cyan", "#38bdf8", "#070d18", "#111b2e", "#03131f"], ["emerald", "زمردی", "Emerald", "#10b981", "#07110d", "#11201a", "#03150e"], ["crimson", "یاقوتی", "Crimson", "#f43f5e", "#12080c", "#241219", "#1d0409"], ["amethyst", "بنفش", "Violet", "#a855f7", "#0d0917", "#1c1530", "#160524"], ["ivory", "روشن", "Light", "#b87a0e", "#eef2f7", "#ffffff", "#ffffff"]];
   function apply(t) {
     var L = t === "ivory", R = document.documentElement, B = document.body;
     try { localStorage.setItem("op_ui_theme_v16", t); localStorage.setItem("isDarkTheme", L ? "false" : "true"); localStorage.setItem("theme", L ? "light" : "dark"); localStorage.setItem("vite-ui-theme", L ? "light" : "dark"); } catch (e) {}
@@ -15346,6 +15361,14 @@ ${H} .nm{ display:flex; align-items:center; justify-content:space-between; gap:8
     B.setAttribute("data-op-theme", t); [R, B].forEach(function (x) { x.classList.toggle("dark", !L); x.classList.toggle("light", L); });
     document.querySelectorAll(".op-theme-preset").forEach(function (x) { x.classList.toggle("is-selected", x.dataset.themeId === t); }); document.querySelectorAll(".op-swatch-dot").forEach(function (x) { x.classList.toggle("is-active", x.dataset.themeId === t); });
   }
+  function restoreSOTheme() {
+    try {
+      const saved = localStorage.getItem("op_ui_theme_v16");
+      if (saved === "neon" || (!saved && localStorage.getItem("theme") !== "light" && localStorage.getItem("isDarkTheme") !== "false")) apply("neon");
+    } catch (_) {}
+  }
+  if (document.body) restoreSOTheme();
+  else document.addEventListener("DOMContentLoaded", restoreSOTheme, {once:true});
   window.__opThemes = function () {
     var m = document.getElementById("op-theme-studio-modal"); if (m) m.remove();
     m = document.createElement("div"); m.id = "op-theme-studio-modal"; m.className = "op-theme-modal-backdrop is-open"; m.innerHTML = '<div class="op-theme-modal-card"></div>';
