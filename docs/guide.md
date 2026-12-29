@@ -22,10 +22,10 @@ certbot certonly --standalone --agree-tos --register-unsafely-without-email -d e
 ## A particular version
 
 ```sh
-bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/install.sh) v1.5.0
+bash <(curl -Ls https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/install.sh) v1.5.0
 ```
 
-Clients and settings are kept. Versions are on the [releases page](https://github.com/ibooplay/Over-Panel/releases).
+Clients and settings are kept. See the [base package source](https://github.com/heimdall3128/SOPR-PANEL/blob/main/docs/base-repository.txt).
 
 ## nginx in front of the panel
 

@@ -8,12 +8,12 @@
 #             Real Let's Encrypt SSL + Decoy Website + Strict IP Lock
 #  Engine   : FRP + Smart Yamux Multiplexing (High-Load Safe + Mux Toggle)
 #  Speed    : BBR + FQ + TCP MSS Clamping + MTU Probing=1 + RPS/XPS + Go GC
-#  Support  : https://t.me/OveralTeam
+#  Support  : https://github.com/heimdall3128/SOPR-PANEL#readme
 # =====================================================================
 FRP_VER="0.63.0"
 UDP2RAW_VER="20230206.0"
-REPO_RAW="https://raw.githubusercontent.com/ibooplay/Overal-Tun/main/tunnel.sh"
-SUPPORT_URL="https://t.me/OveralTeam"
+REPO_RAW="https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/cli/over-tun.sh"
+SUPPORT_URL="https://github.com/heimdall3128/SOPR-PANEL#readme"
 CMD=/usr/local/bin/over-tun
 CONF_DIR=/etc/overtun
 TUN_DIR=$CONF_DIR/tunnels           # extra tunnels: $TUN_DIR/t2, t3, ...
@@ -3323,7 +3323,7 @@ from urllib.parse import urlparse, parse_qs
 from collections import deque
 
 VERSION = 'v6.0'
-SUPPORT = 'https://t.me/OveralTeam'
+SUPPORT = 'https://github.com/heimdall3128/SOPR-PANEL#readme'
 CONF_DIR = '/etc/overtun'
 CMD = '/usr/local/bin/over-tun'
 F_TRAFFIC, F_EVENTS, F_AUDIT = CONF_DIR + '/traffic.json', CONF_DIR + '/events.json', CONF_DIR + '/audit.json'
@@ -4911,7 +4911,7 @@ body.trkh .tbl th:nth-child(n+4),body.trkh #trStats,body.trkh #trDays{display:no
   <div><div class="bname gt">Over-Tun</div><div class="bteam">OVERAL-TEAM</div></div>
  </div>
  <nav class="menu" id="menu"></nav>
- <a class="support" href="https://t.me/OveralTeam" target="_blank" rel="noopener" style="margin:16px 0 14px"><span class="tgi"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.04 15.47 8.9 19.4c.38 0 .55-.17.75-.36l1.8-1.72 3.73 2.73c.68.38 1.17.18 1.35-.63l2.45-11.47c.25-1.01-.37-1.41-1.03-1.17L3.5 11.24c-.98.39-.97.94-.17 1.18l3.69 1.15 8.56-5.4c.4-.27.77-.12.47.15z"/></svg></span><span><b>پشتیبانی تلگرام</b><small>@OveralTeam</small></span><span class="arr">‹</span></a>
+ <a class="support" href="https://github.com/heimdall3128/SOPR-PANEL#readme" target="_blank" rel="noopener" style="margin:16px 0 14px"><span class="tgi"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.04 15.47 8.9 19.4c.38 0 .55-.17.75-.36l1.8-1.72 3.73 2.73c.68.38 1.17.18 1.35-.63l2.45-11.47c.25-1.01-.37-1.41-1.03-1.17L3.5 11.24c-.98.39-.97.94-.17 1.18l3.69 1.15 8.56-5.4c.4-.27.77-.12.47.15z"/></svg></span><span><b>راهنمای پنل</b><small>SO PANEL</small></span><span class="arr">‹</span></a>
  <div class="side-foot">
   <div class="row"><span>وضعیت</span><b id="sfState">—</b></div>
   <div class="row"><span>سرور</span><b id="sfRole">—</b></div>
@@ -4924,7 +4924,7 @@ body.trkh .tbl th:nth-child(n+4),body.trkh #trStats,body.trkh #trDays{display:no
   <div style="min-width:0;flex:1"><h1 class="ptitle" id="pTitle">داشبورد</h1><div class="psub" id="pSub"></div></div>
   <div class="tools">
    <span class="pill"><span class="dot" id="hdDot"></span><span id="hdTxt">…</span></span>
-   <a class="icon btn tgbtn" href="https://t.me/OveralTeam" target="_blank" rel="noopener" title="پشتیبانی تلگرام" aria-label="پشتیبانی تلگرام"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.04 15.47 8.9 19.4c.38 0 .55-.17.75-.36l1.8-1.72 3.73 2.73c.68.38 1.17.18 1.35-.63l2.45-11.47c.25-1.01-.37-1.41-1.03-1.17L3.5 11.24c-.98.39-.97.94-.17 1.18l3.69 1.15 8.56-5.4c.4-.27.77-.12.47.15z"/></svg></a>
+   <a class="icon btn tgbtn" href="https://github.com/heimdall3128/SOPR-PANEL#readme" target="_blank" rel="noopener" title="راهنمای پنل" aria-label="راهنمای پنل"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.04 15.47 8.9 19.4c.38 0 .55-.17.75-.36l1.8-1.72 3.73 2.73c.68.38 1.17.18 1.35-.63l2.45-11.47c.25-1.01-.37-1.41-1.03-1.17L3.5 11.24c-.98.39-.97.94-.17 1.18l3.69 1.15 8.56-5.4c.4-.27.77-.12.47.15z"/></svg></a>
    <button class="icon" id="thBtn" title="تغییر تم" aria-label="تغییر تم"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
    <button class="icon" onclick="logout()" title="خروج" aria-label="خروج"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
   </div>
@@ -5578,7 +5578,7 @@ body.trkh .tbl th:nth-child(n+4),body.trkh #trStats,body.trkh #trDays{display:no
   </div>
   <div class="grid2">
    <div class="card"><div class="ch"><h2>اطلاعات پنل</h2></div><dl class="info" id="sInfo"></dl>
-    <a class="support" href="https://t.me/OveralTeam" target="_blank" rel="noopener" style="margin:16px 0 0"><span class="tgi"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.04 15.47 8.9 19.4c.38 0 .55-.17.75-.36l1.8-1.72 3.73 2.73c.68.38 1.17.18 1.35-.63l2.45-11.47c.25-1.01-.37-1.41-1.03-1.17L3.5 11.24c-.98.39-.97.94-.17 1.18l3.69 1.15 8.56-5.4c.4-.27.77-.12.47.15z"/></svg></span><span><b>پشتیبانی و اطلاع‌رسانی</b><small>t.me/OveralTeam</small></span><span class="arr">‹</span></a></div>
+    <a class="support" href="https://github.com/heimdall3128/SOPR-PANEL#readme" target="_blank" rel="noopener" style="margin:16px 0 0"><span class="tgi"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.04 15.47 8.9 19.4c.38 0 .55-.17.75-.36l1.8-1.72 3.73 2.73c.68.38 1.17.18 1.35-.63l2.45-11.47c.25-1.01-.37-1.41-1.03-1.17L3.5 11.24c-.98.39-.97.94-.17 1.18l3.69 1.15 8.56-5.4c.4-.27.77-.12.47.15z"/></svg></span><span><b>پشتیبانی و اطلاع‌رسانی</b><small>SO PANEL</small></span><span class="arr">‹</span></a></div>
    <div class="card"><div class="ch"><h2>آپدیت</h2></div>
     <p class="mu small" style="margin-top:0">آخرین نسخه اسکریپت و پنل از گیت‌هاب دریافت می‌شود. تانل قطع نمی‌شود؛ فقط پنل چند ثانیه ری‌استارت می‌شود.</p>
     <div class="row"><button class="gold" onclick="runUpdate()">آپدیت اسکریپت و پنل</button><button class="danger" onclick="logout()">خروج از پنل</button></div></div>

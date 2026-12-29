@@ -1157,7 +1157,7 @@ def get_job_state():
     return j
 
 
-OVERTUN_GITHUB_RAW = "https://raw.githubusercontent.com/ibooplay/Overal-Tun/main/tunnel.sh"
+OVERTUN_GITHUB_RAW = "https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/cli/over-tun.sh"
 
 
 def detect_overtun_version():

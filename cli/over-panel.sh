@@ -130,7 +130,7 @@ before_show_menu() {
 }
 
 install() {
-    bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/install.sh)
+    bash <(curl -Ls https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/install.sh)
     if [[ $? == 0 ]]; then
         if [[ $# == 0 ]]; then
             start
@@ -151,7 +151,7 @@ update() {
     fi
     local _upd_tmp
     _upd_tmp="$(mktemp /tmp/overpanel-update.XXXXXX.sh)"
-    if ! curl -fsSL "https://raw.githubusercontent.com/ibooplay/Over-Panel/main/update.sh?t=$(date +%s)" -o "$_upd_tmp" || [[ ! -s "$_upd_tmp" ]]; then
+    if ! curl -fsSL "https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/update.sh?t=$(date +%s)" -o "$_upd_tmp" || [[ ! -s "$_upd_tmp" ]]; then
         rm -f "$_upd_tmp"
         LOGE "Failed to download update.sh from GitHub."
         before_show_menu
@@ -179,7 +179,7 @@ update_dev() {
     fi
     # OP_UPDATE_TAG tells update.sh to install the dev-latest pre-release
     # instead of the latest stable tag.
-    OP_UPDATE_TAG="dev-latest" bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/update.sh)
+    OP_UPDATE_TAG="dev-latest" bash <(curl -Ls https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/update.sh)
     if [[ $? == 0 ]]; then
         LOGI "Dev update is complete, Panel has automatically restarted "
         before_show_menu
@@ -225,7 +225,7 @@ replace_xui_script() {
 # tag; fall back to main only when no script is published for the version.
 # Since v1.6.0 the script lives in cli/, older releases have it at the top.
 installed_script_url() {
-    local ver path raw="https://raw.githubusercontent.com/ibooplay/Over-Panel"
+    local ver path raw="https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL"
     ver=$(tr -d '[:space:]v' < "${xui_folder}/VERSION" 2> /dev/null)
     [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ver=$("${xui_folder}/over-panel" -v 2> /dev/null | tr -d '[:space:]')
     if [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -263,7 +263,7 @@ update_menu() {
 
 legacy_version() {
     echo -e "${yellow}Available releases:${plain}"
-    curl -fsSL "https://github.com/ibooplay/Over-Panel/releases.atom" 2>/dev/null \
+    curl -fsSL "https://github.com/$(curl -fsSL https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/docs/base-repository.txt)/releases.atom" 2>/dev/null \
       | grep -oE 'releases/tag/[^"<]+' | sed 's|releases/tag/|  - |' | awk '!seen[$0]++' | head -n 12 \
       || echo "  (e.g. v1.6.0, v1.5.0, v1.4.0)"
     echo -n "Enter the panel version (like 1.2.0 or v1.2.0): "
@@ -280,7 +280,7 @@ legacy_version() {
     local _leg_tmp
     _leg_tmp="$(mktemp /tmp/overpanel-legacy.XXXXXX.sh)"
     echo -e "${yellow}Clean-switching panel to ${tag_version}...${plain}"
-    if ! curl -fsSL "https://raw.githubusercontent.com/ibooplay/Over-Panel/main/install.sh" -o "$_leg_tmp" || [[ ! -s "$_leg_tmp" ]]; then
+    if ! curl -fsSL "https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/install.sh" -o "$_leg_tmp" || [[ ! -s "$_leg_tmp" ]]; then
         rm -f "$_leg_tmp"
         LOGE "Failed to download install.sh from GitHub."
         before_show_menu
@@ -362,7 +362,7 @@ uninstall() {
     echo ""
     echo -e "Uninstalled Successfully.\n"
     echo "If you need to install this panel again, you can use below command:"
-    echo -e "${green}bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/install.sh)${plain}"
+    echo -e "${green}bash <(curl -Ls https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/install.sh)${plain}"
     echo ""
     # Trap the SIGTERM signal
     trap delete_script SIGTERM

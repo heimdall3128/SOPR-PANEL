@@ -30,12 +30,12 @@ certbot certonly --standalone --agree-tos --register-unsafely-without-email -d e
 </div>
 
 ```sh
-bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/install.sh) v1.5.0
+bash <(curl -Ls https://raw.githubusercontent.com/heimdall3128/SOPR-PANEL/main/install.sh) v1.5.0
 ```
 
 <div dir="rtl">
 
-کاربرها و تنظیمات حفظ می‌شوند. فهرست نسخه‌ها در [صفحه‌ی انتشارها](https://github.com/ibooplay/Over-Panel/releases) است.
+کاربرها و تنظیمات حفظ می‌شوند. نام مخزن بسته‌های پایه در [فایل وابستگی](https://github.com/heimdall3128/SOPR-PANEL/blob/main/docs/base-repository.txt) است.
 
 ## گذاشتن nginx جلوی پنل
 

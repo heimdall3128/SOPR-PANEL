@@ -15,7 +15,8 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 BASE="${2:-}"
 if [[ -z "$BASE" ]]; then
   BASE="$WORK/base.tar.gz"
-  curl -fL --progress-bar "https://github.com/ibooplay/Over-Panel/releases/latest/download/${ASSET}" -o "$BASE"
+  SOURCE="$(cat "$ROOT/docs/base-repository.txt")"
+  curl -fL --progress-bar "https://github.com/${SOURCE}/releases/latest/download/${ASSET}" -o "$BASE"
 fi
 mkdir -p "$WORK/base" && tar -xzf "$BASE" -C "$WORK/base"
 SRC="$WORK/base/over-panel"; OUT="$WORK/pkg/over-panel"

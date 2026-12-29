@@ -12,7 +12,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-GITHUB_REPO="ibooplay/Over-Panel"
+GITHUB_REPO="heimdall3128/SOPR-PANEL"
 INSTALL_DIR="/usr/local/over-panel"
 DB_DIR="/etc/over-panel"
 
@@ -108,7 +108,9 @@ fi
 #   and every file this repository has newer is put on top of it further down.
 #   with an argument (install.sh v1.5.0): exactly that release.
 REPO_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/main"
-pkg_url() { echo "https://github.com/${GITHUB_REPO}/releases/download/$1/over-panel-linux-${GO_ARCH}.tar.gz"; }
+BASE_REPO="$(curl -fsSL --retry 3 "$REPO_RAW/docs/base-repository.txt")"
+[[ "$BASE_REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || exit 1
+pkg_url() { echo "https://github.com/${BASE_REPO}/releases/download/$1/over-panel-linux-${GO_ARCH}.tar.gz"; }
 is_tag() { [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 
 REQ_TAG="${1:-}"
@@ -117,7 +119,7 @@ if [[ -n "$REQ_TAG" ]]; then
   PKG_TAG="$LATEST_TAG"
 else
   LATEST_TAG="$(curl -fsSL --retry 3 "${REPO_RAW}/VERSION?t=$(date +%s)" 2>/dev/null | tr -d '[:space:]' || true)"
-  REL_TAG="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null | awk -F'/tag/' '{print $2}' | tr -d '[:space:]' || true)"
+  REL_TAG="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${BASE_REPO}/releases/latest" 2>/dev/null | awk -F'/tag/' '{print $2}' | tr -d '[:space:]' || true)"
   is_tag "$LATEST_TAG" || LATEST_TAG="$REL_TAG"
   if ! is_tag "$LATEST_TAG"; then
     echo -e "${RED}[ERROR] Could not read the version from GitHub.${PLAIN}"
@@ -520,7 +522,7 @@ _op_get(){
   local r="$1" d="$2" m="${3:-}" z="${4:-100}"
   if [[ -z "${REQ_TAG:-}" ]]; then
     case "$r" in
-      panel/ov_online_badge.js|services/overpanel-direct.py|services/overtun-orchestrator.py|services/overpanel-online-api.py)
+      cli/over-tun.sh|panel/ov_online_badge.js|panel/sub_page.html|panel/reseller_portal.html|services/overpanel-direct.py|services/overtun-orchestrator.py|services/overpanel-online-api.py)
         if curl -fsSL --retry 3 "${OP_RAW}/${r}?t=${OP_BUST}" -o "${d}.tmp" && [[ $(wc -c < "${d}.tmp") -ge "$z" ]]; then
           mv -f "${d}.tmp" "$d"
           return 0
