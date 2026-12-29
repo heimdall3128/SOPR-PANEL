@@ -2,13 +2,6 @@
 
 All notable changes to **Over-Panel** are documented in this file.
 
-## [v1.7.3] - 2026-12-29
-- **Direct download has its own button:** it is shown on XHTTP inbounds only, where it works, and is green while it is on. The window "Tunnel address" is about the address alone now, on every protocol.
-- **XHTTP inbound beside another one:** "New XHTTP inbound" in the menu of the inbound makes it, with the same clients and direct download.
-- **Turning it off:** direct download can be switched off without losing the tunnel address.
-- **Groups, attach and detach:** the traffic multiplier appeared in these windows, where it does not belong, and could store a value under a wrong name. It is only in the window of a client and of an inbound now.
-- **Persian:** texts of groups, automatic renewal and bulk creation that were still in English are translated.
-
 ## [v1.7.2] - 2026-12-29
 - **Clients page:** all clients in one list, without opening an inbound first. A small label on every client says which inbounds it uses; a click on the label shows only the clients of that inbound, and so does the button "All inbounds". A client on several inbounds appears once. Active and online clients come first, then the newest.
 - **Inbounds by ticks:** when a client is created the inbounds are ticked in a list with protocol and port, with a search field on servers with many inbounds. The button "Inbounds" in the details of a client changes them later with the same list.
@@ -16,6 +9,11 @@ All notable changes to **Over-Panel** are documented in this file.
 - **Client without an inbound:** a client whose inbound was deleted is marked, and one click on the mark gives it a new one.
 - **Video lessons:** a new item in the menu with the lessons of the panel and the YouTube channel.
 - **Long lists:** cards out of sight are not drawn, so servers with hundreds of clients scroll smoothly.
+- **Direct download has its own button:** it is shown on XHTTP inbounds only, where it works, and is green while it is on. The window "Tunnel address" is about the address alone now, on every protocol.
+- **XHTTP inbound beside another one:** "New XHTTP inbound" in the menu of the inbound makes it, with the same clients and direct download.
+- **Turning it off:** direct download can be switched off without losing the tunnel address.
+- **Groups, attach and detach:** the traffic multiplier appeared in these windows, where it does not belong, and could store a value under a wrong name. It is only in the window of a client and of an inbound now.
+- **Persian:** texts of groups, automatic renewal and bulk creation that were still in English are translated.
 
 ## [v1.7.1] - 2026-12-29
 - **Direct download:** customers send through the tunnel of the Iran server and receive straight from the foreign server, so downloads use no traffic on the Iran server. One choice in the window "Tunnel address" fills in everything (address, port, path, REALITY or TLS) and keeps it right when the inbound is changed later. The panel checks from several cities in Iran whether the address is open, and after saving it walks the whole way once as a user would and names what is wrong.

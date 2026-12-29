@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/v1.7.3.md"><img src="https://img.shields.io/badge/version-1.7.3-d6a63a?style=flat-square&labelColor=1b1d22" alt="Latest release"></a>
+  <a href="docs/releases/v1.7.2.md"><img src="https://img.shields.io/badge/version-1.7.2-d6a63a?style=flat-square&labelColor=1b1d22" alt="Latest release"></a>
   <a href="https://github.com/ibooplay/Over-Panel/releases"><img src="https://img.shields.io/github/downloads/ibooplay/Over-Panel/total?style=flat-square&label=downloads&labelColor=1b1d22&color=d6a63a" alt="Downloads"></a>
   <a href="https://github.com/ibooplay/Over-Panel/stargazers"><img src="https://img.shields.io/github/stars/ibooplay/Over-Panel?style=flat-square&label=stars&labelColor=1b1d22&color=d6a63a" alt="Stars"></a>
   <a href="https://t.me/OveralTeam"><img src="https://img.shields.io/badge/telegram-OveralTeam-d6a63a?style=flat-square&labelColor=1b1d22&logo=telegram&logoColor=white" alt="Telegram channel"></a>
@@ -98,14 +98,14 @@ bash <(curl -Ls https://raw.githubusercontent.com/ibooplay/Over-Panel/main/updat
 - **Clients in one list (1.7.2):** no inbound to open first, a small label shows which inbounds a client uses, and inbounds are ticked when a client is created.
 - **New edit window (1.7.2):** traffic, time and users at a glance, the rest in a drawer.
 - **Video lessons (1.7.2):** in the menu of the panel and on [YouTube](https://www.youtube.com/@OveralTeam).
-- **Direct download for tunnels (1.7.1):** upload through the Iran server, download straight from the foreign server. Its own button on XHTTP inbounds (1.7.3), checked from Iran and tested on the spot.
+- **Direct download for tunnels (1.7.1):** upload through the Iran server, download straight from the foreign server. Its own button on XHTTP inbounds (1.7.2), checked from Iran and tested on the spot.
 - **Connections of every client:** the "!" button shows device, app, IP, from when to when, and the total time, live. Resellers see it for their own clients.
 - **Limited devices** show since when they wait and a clock that runs down to the end.
 - **New subscription page** in the look of the panel, with a drawer for the connected devices.
 - **Sales bot:** WireGuard plans, dedicated plans and changing the protocol work again.
 - **No more old look** on weak connections, and no more doubled client numbers.
 
-The full list is in the release notes of [1.7.3](docs/releases/v1.7.3.md), [1.7.2](docs/releases/v1.7.2.md), [1.7.1](docs/releases/v1.7.1.md) and [1.7.0](docs/releases/v1.7.0.md).
+The full list is in the release notes of [1.7.2](docs/releases/v1.7.2.md), [1.7.1](docs/releases/v1.7.1.md) and [1.7.0](docs/releases/v1.7.0.md).
 
 ## Connect a reseller's bot
 
