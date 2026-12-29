@@ -2,6 +2,13 @@
 
 All notable changes to **Over-Panel** are documented in this file.
 
+## [v1.7.3] - 2026-12-29
+- **Direct download has its own button:** it is shown on XHTTP inbounds only, where it works, and is green while it is on. The window "Tunnel address" is about the address alone now, on every protocol.
+- **XHTTP inbound beside another one:** "New XHTTP inbound" in the menu of the inbound makes it, with the same clients and direct download.
+- **Turning it off:** direct download can be switched off without losing the tunnel address.
+- **Groups, attach and detach:** the traffic multiplier appeared in these windows, where it does not belong, and could store a value under a wrong name. It is only in the window of a client and of an inbound now.
+- **Persian:** texts of groups, automatic renewal and bulk creation that were still in English are translated.
+
 ## [v1.7.2] - 2026-12-29
 - **Clients page:** all clients in one list, without opening an inbound first. A small label on every client says which inbounds it uses; a click on the label shows only the clients of that inbound, and so does the button "All inbounds". A client on several inbounds appears once. Active and online clients come first, then the newest.
 - **Inbounds by ticks:** when a client is created the inbounds are ticked in a list with protocol and port, with a search field on servers with many inbounds. The button "Inbounds" in the details of a client changes them later with the same list.

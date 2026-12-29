@@ -578,13 +578,13 @@ systemctl enable over-panel overpanel-online-api.service overpanel-reseller-sync
 systemctl restart overpanel-online-api.service >/dev/null 2>&1 || true
 sleep 2
 if [[ -f /etc/nginx/conf.d/overpanel-online-badge.conf ]]; then
-  sed -i 's|/__ov_badge\.js?v=[^"]*|/__ov_badge.js?v='"${LATEST_TAG:-v1.7.2}-${OP_BUST}"'|g' /etc/nginx/conf.d/overpanel-online-badge.conf 2>/dev/null || true
+  sed -i 's|/__ov_badge\.js?v=[^"]*|/__ov_badge.js?v='"${LATEST_TAG:-v1.7.3}-${OP_BUST}"'|g' /etc/nginx/conf.d/overpanel-online-badge.conf 2>/dev/null || true
   nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
 fi
 python3 "${OP_DIR}/overpanel-domains.py" refresh </dev/null >/dev/null 2>&1 || true
 [[ -f /etc/overal/config.php ]] && python3 "${OP_DIR}/overpanel-salesbot.py" private-panel </dev/null >/dev/null 2>&1 || true
 systemctl restart over-panel >/dev/null 2>&1 || true
-echo "${LATEST_TAG:-v1.7.2}" > "${OP_DIR}/VERSION" 2>/dev/null || true
+echo "${LATEST_TAG:-v1.7.3}" > "${OP_DIR}/VERSION" 2>/dev/null || true
 # === OP_V140_FULL_SYNC_END ===
 CACHE_VER="${LATEST_TAG}-$(date +%s)"
 if [[ -f /usr/local/bin/overpanel-online-api.py ]]; then
