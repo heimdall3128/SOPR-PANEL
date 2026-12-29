@@ -2,6 +2,14 @@
 
 All notable changes to **Over-Panel** are documented in this file.
 
+## [v1.7.2] - 2026-12-29
+- **Clients page:** all clients in one list, without opening an inbound first. A small label on every client says which inbounds it uses; a click on the label shows only the clients of that inbound, and so does the button "All inbounds". A client on several inbounds appears once. Active and online clients come first, then the newest.
+- **Inbounds by ticks:** when a client is created the inbounds are ticked in a list with protocol and port, with a search field on servers with many inbounds. The button "Inbounds" in the details of a client changes them later with the same list.
+- **Edit window of a client:** rebuilt and much shorter. Traffic and time are one number each, with buttons that add to it, and the window shows at once what will be left and until which date. Users at the same time, note and inbounds follow; everything seldom needed (multiplier, start with the first connection, automatic reset, device limit, Telegram ID, flow, keys) lies in a drawer. A reason is shown when the server refuses a change, and a click beside the window no longer throws changes away.
+- **Client without an inbound:** a client whose inbound was deleted is marked, and one click on the mark gives it a new one.
+- **Video lessons:** a new item in the menu with the lessons of the panel and the YouTube channel.
+- **Long lists:** cards out of sight are not drawn, so servers with hundreds of clients scroll smoothly.
+
 ## [v1.7.1] - 2026-12-29
 - **Direct download:** customers send through the tunnel of the Iran server and receive straight from the foreign server, so downloads use no traffic on the Iran server. One choice in the window "Tunnel address" fills in everything (address, port, path, REALITY or TLS) and keeps it right when the inbound is changed later. The panel checks from several cities in Iran whether the address is open, and after saving it walks the whole way once as a user would and names what is wrong.
 - **Ready XHTTP inbound:** for any other inbound, WireGuard, Hysteria and Shadowsocks included, one button makes a VLESS + XHTTP inbound beside it with the same clients and the Iran addresses entered in the window. Nobody is disconnected.
