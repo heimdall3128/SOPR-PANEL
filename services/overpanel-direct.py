@@ -1599,7 +1599,7 @@ wait $UPID 2>/dev/null || true
         return float(it["loss"]) * 12.0 + float(it["avgMs"]) + float(it.get("jitterMs") or 0.0) * 2.5 + tie_bias
 
     passing = [x for x in results if x.get("ok")]
-    winner = min(passing, key=score_item) if passing else {"mode": "faketcp", "labelFa": "Over-Tun FakeTCP", "avgMs": None, "jitterMs": None, "loss": 0.0}
+    winner = min(passing, key=score_item) if passing else {"mode": "faketcp", "labelFa": "Over-Tun FakeTCP", "avgMs": None, "jitterMs": None, "loss": None}
     return winner, results
 
 

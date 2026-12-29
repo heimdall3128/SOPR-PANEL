@@ -676,7 +676,7 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
     while (card.parentElement && card.parentElement !== modal) {
       const parent = card.parentElement;
       const pTxt = parent.textContent || "";
-      if (/OVER-PANEL/i.test(pTxt) || /کد\s*QR|QR\s*Code/i.test(pTxt)) {
+      if (/(?:OVER-PANEL|SO PANEL)/i.test(pTxt) || /کد\s*QR|QR\s*Code/i.test(pTxt)) {
         if (!isHorizontalContainer(parent) && card.getBoundingClientRect().width >= modalW * 0.75) {
           return card;
         }
@@ -720,12 +720,12 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
       const r = el.getBoundingClientRect();
       if (r.width < 280 || r.width > 760 || r.height < 180) return false;
       const tx = el.textContent || "";
-      if (tx.length > 3500 || !/WireGuard/i.test(tx) || !/OVER-PANEL/i.test(tx)) return false;
+      if (tx.length > 3500 || !/WireGuard/i.test(tx) || !/(?:OVER-PANEL|SO PANEL)/i.test(tx)) return false;
       // Avoid double-matching a larger wrapper if a closer modal child exists
       return !Array.from(el.children).some(ch => {
         const cr = ch.getBoundingClientRect();
         const ct = ch.textContent || "";
-        return cr.width >= 280 && cr.width <= 760 && /WireGuard/i.test(ct) && /OVER-PANEL/i.test(ct);
+        return cr.width >= 280 && cr.width <= 760 && /WireGuard/i.test(ct) && /(?:OVER-PANEL|SO PANEL)/i.test(ct);
       });
     });
 
@@ -3183,7 +3183,7 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
       bar.id = "op-m22-topbar";
       bar.innerHTML =
         '<button type="button" class="op-m22-tb-menu" aria-label="Menu">' + SVG.menu + '</button>' +
-        '<div class="op-m22-tb-brand">' + logoHtml + '<span class="op-m22-tb-title">OVER-PANEL</span></div>' +
+        '<div class="op-m22-tb-brand">' + logoHtml + '<span class="op-m22-tb-title">SO PANEL</span></div>' +
         '<div class="op-m22-tb-actions">' +
           '<button type="button" class="op-m22-tb-btn op-m22-tb-search" aria-label="Search">' + SVG.search + '</button>' +
           '<button type="button" class="op-m22-tb-btn op-m22-tb-theme" aria-label="Theme">' + SVG.palette + '</button>' +
@@ -3228,7 +3228,7 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
       const logoHtml = logoSrc ? '<img class="op-m22-brand-logo" src="' + logoSrc + '" alt="Over-Panel">' : "";
       const bc = document.createElement("div");
       bc.className = "op-m22-brand-card";
-      bc.innerHTML = logoHtml + '<div><span class="op-m22-brand-title">OVER-PANEL</span><span class="op-m22-brand-sub">VIP XRAY SUITE</span></div>';
+      bc.innerHTML = logoHtml + '<div><span class="op-m22-brand-title">SO PANEL</span><span class="op-m22-brand-sub">VIP XRAY SUITE</span></div>';
       drawerBody.insertBefore(bc, drawerBody.querySelector(".drawer-header"));
     }
 
@@ -7385,7 +7385,7 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
     if (loc.afterNode && loc.afterNode.parentNode === targetBox) {
       targetBox.insertBefore(acc, loc.afterNode.nextSibling);
     } else if (targetBox === cardEl) {
-      const footer = Array.from(cardEl.children).find((ch) => /OVER-PANEL/i.test((ch.textContent || "").trim()) && ch.getBoundingClientRect().height < 64);
+      const footer = Array.from(cardEl.children).find((ch) => /(?:OVER-PANEL|SO PANEL)/i.test((ch.textContent || "").trim()) && ch.getBoundingClientRect().height < 64);
       if (footer && footer.parentNode === cardEl) cardEl.insertBefore(acc, footer);
       else cardEl.appendChild(acc);
     } else {
@@ -9440,7 +9440,7 @@ if(!ok)for(i=0;i<L.length;i++)h.appendChild(L[i])}})();
             </div>
             <div>
               <div class="op-api-title">
-                <span>OVER-PANEL API STUDIO</span>
+                <span>SO PANEL API STUDIO</span>
                 <span class="op-api-pro-pill">PRO REST v1</span>
                 <span class="op-api-pro-pill cyan" id="op-v77-ep-count">LOADING SPEC...</span>
               </div>
@@ -14588,7 +14588,7 @@ ${N} button:focus-visible, ${N} a:focus-visible{ outline:2px solid var(--op-acce
   /* the panel names the browser tab only for its own routes; on the other pages the name of the page before stayed there */
   var given = "";
   function title(m) {
-    var own = /^(rs|sb|ot|do|di|sp|wa)$/.test(m[0]), n = location.hostname + " - " + nameOf(m);
+    var own = /^(rs|sb|ot|do|di|sp|wa)$/.test(m[0]), n = "SO PANEL · " + location.hostname + " - " + nameOf(m);
     if (own ? document.title !== n : given && document.title === given && given !== n) document.title = n;
     given = own ? n : "";
   }
@@ -15161,7 +15161,7 @@ ${A} input[type="range"]{ width:100%; height:42px; accent-color:var(--op-accent)
     F.go.disabled = F.test.disabled = j.status === "running"; if (j.status === "running") { msg(T("در حال تست مسیر بین دو سرور…", "Testing the route between the two servers…"), "in"); return; }
     if (j.status !== "done") { if (j.status === "error") { var e = why(j); msg(e.t + ". " + e.s); } return; }
     var b = j.bench || {}, n = b.network || {}, q = b.recommendation || {}, o = F.out, m = el("div", "bn"); o.textContent = ""; o.hidden = false;
-    [[T("پینگ", "Ping"), n.pingAvgMs + " ms"], [T("پکت‌لاس", "Packet loss"), n.packetLossPct + "%"], [T("نوسان", "Jitter"), n.jitterMs + " ms"], [T("روش پیشنهادی", "Best method"), (METH[q.transport] || [q.transport])[0]]].forEach(function (x) { m.appendChild(el("div", "", "<small>" + esc(x[0]) + "</small><b><bdi>" + esc(x[1]) + "</bdi></b>")); }); o.appendChild(m);
+    [[T("پینگ", "Ping"), n.pingAvgMs + " ms"], [T("پکت‌لاس", "Packet loss"), n.icmpBlocked || n.packetLossPct == null ? "—" : n.packetLossPct + "%"], [T("نوسان", "Jitter"), n.icmpBlocked || !(n.pingAvgMs > 0) ? "—" : n.jitterMs + " ms"], [T("روش پیشنهادی", "Best method"), (METH[q.transport] || [q.transport])[0]]].forEach(function (x) { m.appendChild(el("div", "", "<small>" + esc(x[0]) + "</small><b><bdi>" + esc(x[1]) + "</bdi></b>")); }); o.appendChild(m);
   }
   function job() {
     clearTimeout(poll); api("job").then(function (j) {
@@ -16155,11 +16155,43 @@ html body .op-pxd .op-xc.op-xc > .ft .e:not(:empty){ margin-bottom:12px; } html 
     w.appendChild(help(mode));
 
     var a = el("div", "a"), ok = btn(OK, T("ذخیره", "Save"), "pri"), of = mode === "direct" && cur ? btn("", T("خاموش کردن", "Turn it off")) : null; if (of) { of.onclick = function () { var v = rowsOf(); if (v) save(v, true); }; a.appendChild(of); } var cl = !mode && had.length ? btn("", T("برداشتن آدرس تانل", "Take the address off")) : null; if (cl) { a.appendChild(cl); cl.onclick = function () { save([], true); }; }
+    // SO Game: create a separate client profile without changing the existing peer.
+    function soGameConfig(text, targets) {
+      const blocks = text.split(/(?=^\[Peer\]\s*$)/mi).filter(v=>v.trim());
+      if (blocks.length !== 2 || !/^\s*\[Interface\]/i.test(blocks[0]) ||
+          !/^PrivateKey\s*=/mi.test(blocks[0]) || !/^PublicKey\s*=/mi.test(blocks[1]) ||
+          !/^Endpoint\s*=/mi.test(blocks[1]) || (text.match(/^\s*AllowedIPs\s*=/gmi)||[]).length!==1 ||
+          !/^\s*AllowedIPs\s*=/mi.test(blocks[1]) || /^\s*(PreUp|PostUp|PreDown|PostDown|Table|SaveConfig)\s*=/mi.test(text)) throw Error();
+      const ips = [...new Set(targets.trim().split(/[,\s،]+/))];
+      if (ips.length>64 || ips.some(ip=>ip.split('.').length!==4 || ip.split('.').some(v=>! /^(0|[1-9]\d{0,2})$/.test(v)||+v>255))) throw Error();
+      return text.replace(/^[ \t]*DNS\s*=.*$/gmi,"").replace(/^[ \t]*AllowedIPs\s*=.*$/mi,"AllowedIPs = "+ips.map(ip=>ip+"/32").join(", "));
+    }
+    const game = !mode && isWg ? btn("", T("گیمینگ اختصاصی SO", "SO Game profile")) : null;
+    if (game) {
+      a.appendChild(game);
+      game.onclick = function(){
+        const targets=prompt(T("فقط IPv4 سرورهای بازی را با کاما جدا کنید. سایر ترافیک و DNS مستقیم می‌ماند. سپس فایل شخصی WireGuard تک‌همتا را انتخاب کنید.","Comma-separated game IPv4 addresses only. Other traffic and DNS stay direct. Next choose a single-peer WireGuard file."));
+        if (!targets) return;
+        const input=document.createElement("input");
+        input.type="file"; input.accept=".conf";
+        input.onchange=async function(){
+          try {
+            const file=input.files[0]; if(!file || file.size>65536) throw Error();
+            const conf=soGameConfig(await file.text(),targets);
+            const link=document.createElement("a");
+            link.href=URL.createObjectURL(new Blob([conf],{type:"application/octet-stream"}));
+            link.download="so-game.conf"; link.click();
+            setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+          } catch { alert(T("آدرس یا فایل WireGuard معتبر نیست.","Invalid address or WireGuard file.")); }
+        };
+        input.click();
+      };
+    }
     var wt = !mode && isWg && native ? btn("", T("ساخت خودکار تانل WireGuard", "Automatic WireGuard tunnel")) : null; if (wt) { wt.onclick = function () { d.close(); native(); setTimeout(function () { var b = document.getElementById("op-extp-open-wgtun"); if (b) b.click(); }, 30); }; a.appendChild(wt); }
     a.appendChild(ok);
     function vis(n, on) { n.hidden = !on; if (on) n.style.removeProperty("display"); else n.style.setProperty("display", "none", "important"); }
     function draw() {
-      m.set(dir); vis(kh, mode === "direct"); vis(nw, make()); vis(again, !!cur); if (cl) vis(cl, !make()); if (wt) vis(wt, !make()); rows.classList.toggle("np", make()); er.textContent = "";
+      m.set(dir); vis(kh, mode === "direct"); vis(nw, make()); vis(again, !!cur); if (cl) vis(cl, !make()); if (game) vis(game, !make()); if (wt) vis(wt, !make()); rows.classList.toggle("np", make()); er.textContent = "";
       ok.querySelector(".t").textContent = make() ? T("ساخت ورودی XHTTP", "Create the XHTTP inbound") : mode === "direct" && !cur ? T("روشن کردن دانلود مستقیم", "Turn direct download on") : T("ذخیره", "Save");
       if (dir && x) { if (!f1[1].value) f1[1].value = ip; look(); } if (make() && !nf[1].value) ask({ act: "port" }).then(function (r) { if (r && r.ok && !nf[1].value) { nf[1].value = r.port; mark(); } }); mark();
     }
