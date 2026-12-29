@@ -527,7 +527,7 @@ _op_get(){
     [[ -f "$d" ]] && echo -e "${YELLOW}⚠ ${r} could not be downloaded, the earlier one stays${PLAIN}" || true
   fi
 }
-_op_get "panel/ov_online_badge.js" "${OP_DIR}/ov_online_badge.js" "OP_V197_NOTES_START" 100000
+_op_get "panel/ov_online_badge.js" "${OP_DIR}/ov_online_badge.js" "__opExtOpen" 100000
 _op_get "panel/reseller_portal.html" "${OP_DIR}/reseller_portal.html" "opr_" 100000
 _op_get "panel/sub_page.html" "${OP_DIR}/sub_page.html" "op-devices" 100000
 _op_get "panel/openapi.json" "${OP_DIR}/dist/openapi.json" '"openapi"' 50000
